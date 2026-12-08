@@ -1461,6 +1461,7 @@ Source: the founder's brief (2026-12-08) for a 10 s vertical "impact" video (108
   - **Spin (rotational) blur** variant of `layer.blur` (today radial and zoom are the same look), and keyframeable `blur.centerX` / `blur.centerY`.
   - **Keyframeable basic filters** (`filters.exposure` / `brightness` / `contrast` / `saturation` / `gamma`) on image / video / adjustment layers (flash frames, exposure punches).
   - **Grain v2:** grain size + colour amount on the existing film grain (id and defaults stay backward compatible).
+  - **Custom-colour split-tone grade** (new frozen id; the existing `splitToning` / `duotone` / `gradientMap` have hard-wired colours): shadow RGB, highlight RGB, balance (pivot), amount (7 params), luminance-preserving, so a palette grade (e.g. navy #14171F shadows, amber #FFB800 highlights) works on footage and adjustment layers; keyframeable like every effect param.
   - Fix: `setLayerEffectParam` without `defaults` fills missing params with registry defaults instead of 0; bulge registry `paramCount` matches its 4 params.
   - Filters panel entries, agent entries, docs.
 - **Depends on:** nothing (B47 / B50 keyframe paths exist).
