@@ -22,6 +22,8 @@ import { packRefineEdge } from '../core/refineEdge';
 import { ADJUST_MODE, IDENTITY_FILTERS, isIdentityFilters, planAdjustmentPasses, type AdjustmentPassPlan } from '../core/effects/adjustmentComposite';
 import { packBlurFx, planBlurFxSlots } from '../core/effects/blurFxPack';
 import { GLASS_BACK_RIM, glassAdjustmentLayer } from '../core/effects/glass';
+import { LAYER_BLEND_STEPS, layerBlendKey, type LayerBlendKey } from '../core/effects/blendModes';
+import { blendStepState, premultipliedOutputVariant } from './layerBlend';
 import { MASK_WGSL } from './maskWgsl';
 import { REFINE_WGSL } from './refineWgsl';
 import { renderTextToCanvas, textCacheKey } from './textAtlas';
@@ -2636,6 +2638,14 @@ const PATH_MVP_FLAG = 108; // float index of is3D
 const PATH_MVP_BASE = 112; // float index of mvp[0]
 const PATH_VERTEX_STRIDE = 24; // 6 floats
 const PATH_INITIAL_VERTS = 4096;
+// Path vertex layout (pos vec2 + rgba vec4), shared by the normal path pipeline and its B90 blend variants.
+const PATH_VERTEX_BUFFERS: GPUVertexBufferLayout[] = [{
+  arrayStride: PATH_VERTEX_STRIDE,
+  attributes: [
+    { shaderLocation: 0, offset: 0, format: 'float32x2' },
+    { shaderLocation: 1, offset: 8, format: 'float32x4' },
+  ],
+}];
 
 // Analytic directional motion blur. Each blur-enabled layer is first rendered
 // in isolation into a layer texture, then this pass reconstructs a per-pixel
@@ -3242,7 +3252,17 @@ interface GPUState {
   blurFxTexView: GPUTextureView | null;
   blurFxBindGroupLayer: GPUBindGroup | null;
   blurFxBindGroupTex: GPUBindGroup | null;
+
+  // Content-layer blend modes (B90): Add / Screen / Multiply pipeline variants, built lazily the first
+  // time a frame needs one (renderer.layerBlendPipelines), keyed "<class>:<mode>"; null = it failed to
+  // build, so that layer keeps drawing as Normal. Specs hold the per-class module + pipeline layout.
+  layerBlend?: Map<string, GPURenderPipeline[] | null>;
+  layerBlendSpecs?: Map<LayerBlendClass, LayerBlendSpec | null>;
 }
+
+/** The pipeline classes a blended layer can be drawn / composited through (B90). */
+type LayerBlendClass = 'shape' | 'text' | 'image' | 'path' | 'blur' | 'layerOver' | 'matte';
+interface LayerBlendSpec { module: GPUShaderModule; layout: GPUPipelineLayout; buffers?: GPUVertexBufferLayout[] }
 
 export interface RendererStats {
   textTextures: number;
@@ -3655,13 +3675,7 @@ export class WebGPURenderer {
       vertex: {
         module: pathShaderModule,
         entryPoint: 'vs',
-        buffers: [{
-          arrayStride: PATH_VERTEX_STRIDE,
-          attributes: [
-            { shaderLocation: 0, offset: 0, format: 'float32x2' },
-            { shaderLocation: 1, offset: 8, format: 'float32x4' },
-          ],
-        }],
+        buffers: PATH_VERTEX_BUFFERS,
       },
       fragment: {
         module: pathShaderModule,
@@ -4054,6 +4068,82 @@ export class WebGPURenderer {
     } catch {
       return null;
     }
+  }
+
+  // Content-layer blend modes (B90). A blended layer draws through a variant of its normal pipeline: same
+  // bind group layout + vertex stage, the premultiplied-output twin of its shader (engine/layerBlend.ts),
+  // and the blend states of core/effects/blendModes LAYER_BLEND_STEPS (one pipeline per step; multiply is
+  // two steps over the same geometry). The multipass composites of an isolated layer (motion blur, layer
+  // Blur, track matte) already output premultiplied colour, so their variants reuse the original shader.
+  // Built lazily per (class, mode) on this GPUState's device the first time a frame needs it, so frames
+  // without a blended layer never compile anything new; a build failure is cached as null and that layer
+  // keeps drawing as Normal (a shader problem can never break the renderer).
+  private layerBlendPipelines(gpu: GPUState, cls: LayerBlendClass, key: LayerBlendKey): GPURenderPipeline[] | null {
+    const cache = gpu.layerBlend ?? (gpu.layerBlend = new Map());
+    const id = `${cls}:${key}`;
+    const hit = cache.get(id);
+    if (hit !== undefined) return hit;
+    let made: GPURenderPipeline[] | null = null;
+    try {
+      const spec = this.layerBlendSpec(gpu, cls);
+      if (spec) {
+        made = LAYER_BLEND_STEPS[key].map((step) => gpu.device.createRenderPipeline({
+          layout: spec.layout,
+          vertex: { module: spec.module, entryPoint: 'vs', buffers: spec.buffers },
+          fragment: { module: spec.module, entryPoint: 'fs', targets: [{ format: gpu.format, blend: blendStepState(step) }] },
+          primitive: { topology: 'triangle-list' },
+        }));
+      }
+    } catch (err) {
+      console.warn(`[renderer] ${key} blend variant of the ${cls} pipeline unavailable - the layer draws as Normal`, err);
+      made = null;
+    }
+    cache.set(id, made);
+    return made;
+  }
+
+  // B90: the offscreen target a blend group is flattened into (+ the layer-over bind group that samples it).
+  // Allocated on the first frame with a blend group, reallocated on a size change, on the main device.
+  // One per GPUState (screen / offscreen devices).
+  private blendGroupTargets = new WeakMap<GPUState, { tex: GPUTexture; view: GPUTextureView; bindGroup: GPUBindGroup; w: number; h: number }>();
+  private ensureBlendGroupTarget(gpu: GPUState, w: number, h: number): { tex: GPUTexture; view: GPUTextureView; bindGroup: GPUBindGroup; w: number; h: number } {
+    let t = this.blendGroupTargets.get(gpu);
+    if (!t || t.w !== w || t.h !== h) {
+      t?.tex.destroy();
+      const tex = gpu.device.createTexture({ size: { width: w, height: h }, format: gpu.format, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING });
+      const view = tex.createView();
+      const bindGroup = gpu.device.createBindGroup({ layout: gpu.blitBindGroupLayout, entries: [{ binding: 0, resource: gpu.textSampler }, { binding: 1, resource: view }] });
+      t = { tex, view, bindGroup, w, h };
+      this.blendGroupTargets.set(gpu, t);
+    }
+    return t;
+  }
+
+  /** The pipelines that composite an isolated layer: its blend variant's steps, else the normal one. */
+  private compositeSteps(gpu: GPUState, cls: LayerBlendClass, d: { blendKey?: LayerBlendKey }, normal: GPURenderPipeline): GPURenderPipeline[] {
+    return (d.blendKey && this.layerBlendPipelines(gpu, cls, d.blendKey)) || [normal];
+  }
+
+  private layerBlendSpec(gpu: GPUState, cls: LayerBlendClass): LayerBlendSpec | null {
+    const specs = gpu.layerBlendSpecs ?? (gpu.layerBlendSpecs = new Map());
+    const known = specs.get(cls);
+    if (known !== undefined) return known;
+    const device = gpu.device;
+    const layoutOf = (bgl: GPUBindGroupLayout): GPUPipelineLayout => device.createPipelineLayout({ bindGroupLayouts: [bgl] });
+    const premul = (code: string): GPUShaderModule => device.createShaderModule({ code: premultipliedOutputVariant(code) });
+    const plain = (code: string): GPUShaderModule => device.createShaderModule({ code });
+    let spec: LayerBlendSpec | null;
+    switch (cls) {
+      case 'shape': spec = { module: premul(RECT_SHADER), layout: layoutOf(gpu.bindGroupLayout) }; break;
+      case 'text': spec = { module: premul(TEXT_SHADER), layout: layoutOf(gpu.textBindGroupLayout) }; break;
+      case 'image': spec = { module: premul(IMAGE_SHADER), layout: layoutOf(gpu.imageBindGroupLayout) }; break;
+      case 'path': spec = { module: premul(PATH_SHADER), layout: layoutOf(gpu.pathBindGroupLayout), buffers: PATH_VERTEX_BUFFERS }; break;
+      case 'blur': spec = { module: plain(BLUR_SHADER), layout: layoutOf(gpu.blurBindGroupLayout) }; break;
+      case 'layerOver': spec = { module: plain(BLIT_SHADER), layout: layoutOf(gpu.blitBindGroupLayout) }; break;
+      case 'matte': spec = gpu.matteBindGroupLayout ? { module: plain(MATTE_SHADER), layout: layoutOf(gpu.matteBindGroupLayout) } : null; break;
+    }
+    specs.set(cls, spec);
+    return spec;
   }
 
   private ensurePrecompTexture(gpu: GPUState, id: string, w: number, h: number): GPUTextureView {
@@ -5006,7 +5096,11 @@ export class WebGPURenderer {
     // groups and dynamic offsets are identical regardless of the target pass.
     // `adjust` (B11b-gpu) marks an adjustment layer's apply-below pass (its fn is unused; its blurFx /
     // glow are the adjustment's own Blur / Glow, run over the effected composite).
-    type Draw = { blur?: ResolvedLayer['motionBlur']; shadow?: ResolvedLayer['shadow']; glow?: ResolvedLayer['glow']; blurFx?: ResolvedLayer['blur']; is3D?: boolean; depth?: number; layerId?: string; matte?: ResolvedLayer['matte']; consumedAsMatte?: boolean; adjust?: AdjustDraw; fn: (p: GPURenderPassEncoder) => void };
+    // B90: a layer in a rendered blend mode (add / screen / multiply) also carries `blendKey` + `direct`:
+    // `fn` always draws it NORMALLY (used to isolate the layer into a texture: effects, matte passes),
+    // `direct` draws it blended straight onto the scene, and the multipass composites of an isolated
+    // layer pick the matching blend variant from `blendKey`. Normal layers have neither (unchanged path).
+    type Draw = { blur?: ResolvedLayer['motionBlur']; shadow?: ResolvedLayer['shadow']; glow?: ResolvedLayer['glow']; blurFx?: ResolvedLayer['blur']; is3D?: boolean; depth?: number; layerId?: string; matte?: ResolvedLayer['matte']; consumedAsMatte?: boolean; adjust?: AdjustDraw; blendKey?: LayerBlendKey; direct?: (p: GPURenderPassEncoder) => void; blendGroup?: string; fn: (p: GPURenderPassEncoder) => void };
     const draws: Draw[] = [];
     {
       let shapeIdx = 0, textIdx = 0, videoIdx = 0, imageIdx = 0, pathIdx = 0, patternIdx = 0;
@@ -5036,6 +5130,30 @@ export class WebGPURenderer {
           const r = cocRadius(Math.abs(layerDepth), frame.camera.dof.focusDistance, frame.camera.dof.aperture, frame.camera.zoom, frame.camera.dof.blurLevel);
           if (r > 0.5) dofBlurFx = { type: 'gaussian', radius: r, angle: 0, centerX: 0.5, centerY: 0.5, strength: 1, passes: 1 };
         }
+        // B90: push a content draw. `record` issues the draw with a given pipeline; the normal pipeline
+        // goes in `fn` exactly as before, the mode's blend-variant steps (if the layer is blended and they
+        // built) in `direct`.
+        const blendKey = layerBlendKey(rl3d.blendMode);
+        const pushDraw = (normal: GPURenderPipeline, cls: LayerBlendClass, record: (p: GPURenderPassEncoder, pl: GPURenderPipeline) => void): void => {
+          const d: Draw = { blur, shadow, glow, blurFx, fn: (p) => record(p, normal) };
+          if (blendKey) {
+            // A pen path / glyph stamps are flattened first (a blend group, see the multipass loop); every
+            // other class is one quad that cannot overlap itself, so it blends directly.
+            const glyph = cls === 'text' ? rl3d.id.indexOf('#g') : -1;
+            const groupId = cls === 'path' ? rl3d.id : glyph > 0 ? rl3d.id.slice(0, glyph) : null;
+            if (groupId) {
+              d.blendKey = blendKey;
+              d.blendGroup = groupId;
+            } else {
+              const steps = this.layerBlendPipelines(gpu, cls, blendKey);
+              if (steps) {
+                d.blendKey = blendKey;
+                d.direct = (p) => { for (const pl of steps) record(p, pl); };
+              }
+            }
+          }
+          draws.push(d);
+        };
         const adjustDraw = adjustByIndex.get(i);
         if (adjustDraw) {
           // Full-frame 2D pass: pins the painter order, never matted, no motion blur / shadow / DOF.
@@ -5044,23 +5162,23 @@ export class WebGPURenderer {
         }
         if (shapeIdx < shapeLayers.length && shapeLayers[shapeIdx].index === i) {
           const slot = shapeIdx;
-          draws.push({ blur, shadow, glow, blurFx, fn: (p) => {
-            p.setPipeline(pipeline);
+          pushDraw(pipeline, 'shape', (p, pl) => {
+            p.setPipeline(pl);
             p.setBindGroup(0, shapeBindGroup, [SHAPE_UNIFORM_ALIGN * slot]);
             p.draw(6);
-          } });
+          });
           shapeIdx++;
         } else if (pathIdx < pathLayers.length && pathLayers[pathIdx].index === i) {
           const range = pathRanges[pathIdx];
           const slot = pathIdx;
           if (pathBindGroup && range && range.count > 0) {
             const pbg = pathBindGroup;
-            draws.push({ blur, shadow, glow, blurFx, fn: (p) => {
-              p.setPipeline(pathPipeline);
+            pushDraw(pathPipeline, 'path', (p, pl) => {
+              p.setPipeline(pl);
               p.setVertexBuffer(0, gpu.pathVertexBuffer);
               p.setBindGroup(0, pbg, [PATH_UNIFORM_ALIGN * slot]);
               p.draw(range.count, 1, range.first);
-            } });
+            });
           }
           pathIdx++;
         } else if (patternIdx < patternLayers.length && patternLayers[patternIdx].index === i) {
@@ -5079,33 +5197,34 @@ export class WebGPURenderer {
           const bindGroup = textBindGroups[textIdx];
           const slot = textIdx;
           if (bindGroup) {
-            draws.push({ blur, shadow, glow, blurFx, fn: (p) => {
-              p.setPipeline(textPipeline);
+            pushDraw(textPipeline, 'text', (p, pl) => {
+              p.setPipeline(pl);
               p.setBindGroup(0, bindGroup, [UNIFORM_ALIGN * slot]);
               p.draw(6);
-            } });
+            });
           }
           textIdx++;
         } else if (videoIdx < videoLayers.length && videoLayers[videoIdx].index === i) {
           const bindGroup = videoBindGroups[videoIdx];
           const slot = videoIdx;
           if (bindGroup) {
-            draws.push({ blur, shadow, glow, blurFx, fn: (p) => {
-              p.setPipeline(imagePipeline);
+            pushDraw(imagePipeline, 'image', (p, pl) => {
+              p.setPipeline(pl);
               p.setBindGroup(0, bindGroup, [IMAGE_UNIFORM_ALIGN * slot]);
               p.draw(6);
-            } });
+            });
           }
           videoIdx++;
         } else if (imageIdx < imageLayers.length && imageLayers[imageIdx].index === i) {
+          // Image, particle, field-sampled, lottie, CPU / masked generative pattern and precomp layers.
           const bindGroup = imageBindGroups[imageIdx];
           const slot = videoLayers.length + imageIdx;
           if (bindGroup) {
-            draws.push({ blur, shadow, glow, blurFx, fn: (p) => {
-              p.setPipeline(imagePipeline);
+            pushDraw(imagePipeline, 'image', (p, pl) => {
+              p.setPipeline(pl);
               p.setBindGroup(0, bindGroup, [IMAGE_UNIFORM_ALIGN * slot]);
               p.draw(6);
-            } });
+            });
           }
           imageIdx++;
         }
@@ -5165,7 +5284,9 @@ export class WebGPURenderer {
     // Adjustment layers (B11b-gpu): an active adjustment replaces the composite below it, which only the
     // multipass path (an offscreen scene texture) can do.
     const hasAdjust = draws.some((d) => d.adjust);
-    const hasMultipass = hasBlur || hasShadow || hasGlow || hasBlurFx || hasMatte || hasAdjust;
+    // B90: a blend group (blended pen path / glyph stamps) is flattened in an offscreen texture first.
+    const hasBlendGroup = draws.some((d) => d.blendGroup);
+    const hasMultipass = hasBlur || hasShadow || hasGlow || hasBlurFx || hasMatte || hasAdjust || hasBlendGroup;
 
     // Render target: the swapchain at the top level, or a precomp's offscreen
     // texture when rendering a nested composition (clearAlpha 0 → transparent).
@@ -5192,7 +5313,7 @@ export class WebGPURenderer {
         pass.setBindGroup(0, bgBindGroup);
         pass.draw(6);
       }
-      for (const d of draws) d.fn(pass);
+      for (const d of draws) (d.direct ?? d.fn)(pass); // B90: a blended layer draws through its blend variant
       pass.end();
     } else {
       this.ensureBlurTextures(gpu, targetW, targetH);
@@ -5421,7 +5542,40 @@ export class WebGPURenderer {
         p.end();
       };
 
+      // B90 blend groups: a blended pen path (its stroke overlaps its fill inside one draw) and a blended
+      // text layer's glyph stamps (they can overlap each other) are flattened before blending: the run of
+      // draws sharing a blendGroup renders NORMALLY (incl. its own effects / matte) into blendGroupTex,
+      // then that composites onto the scene once, through the mode's layer-over blend steps. `curScene` is
+      // where the loop body draws: the scene, or the open group's texture.
+      let curScene = sceneView;
+      let group: { id: string; key: LayerBlendKey; bindGroup: GPUBindGroup } | null = null;
+      const NO_BLEND: { blendKey?: LayerBlendKey } = {};
+      const blendOf = (d: Draw): { blendKey?: LayerBlendKey } => (group ? NO_BLEND : d);
+      const closeGroup = (): void => {
+        if (!group) return;
+        scenePass.end();
+        const groupPass = encoder.beginRenderPass({ colorAttachments: [{ view: sceneView, loadOp: 'load', storeOp: 'store' }] });
+        for (const pl of this.compositeSteps(gpu, 'layerOver', { blendKey: group.key }, gpu.layerOverPipeline)) {
+          groupPass.setPipeline(pl);
+          groupPass.setBindGroup(0, group.bindGroup);
+          groupPass.draw(3);
+        }
+        groupPass.end();
+        group = null;
+        curScene = sceneView;
+        scenePass = encoder.beginRenderPass({ colorAttachments: [{ view: sceneView, loadOp: 'load', storeOp: 'store' }] });
+      };
+
       for (const d of draws) {
+        const groupId = d.blendGroup && d.blendKey ? d.blendGroup : null;
+        if (group && (groupId !== group.id || d.blendKey !== group.key)) closeGroup();
+        if (groupId && !group) {
+          const g = this.ensureBlendGroupTarget(gpu, targetW, targetH);
+          scenePass.end();
+          group = { id: groupId, key: d.blendKey!, bindGroup: g.bindGroup };
+          curScene = g.view;
+          scenePass = encoder.beginRenderPass({ colorAttachments: [{ view: curScene, loadOp: 'clear', storeOp: 'store', clearValue: { r: 0, g: 0, b: 0, a: 0 } }] });
+        }
         // Adjustment layer (B11b-gpu): replace the composite so far with its adjusted version. Copy the
         // scene (the untouched "below") into matteSrcTex, then either ONE pass runs the effect stack +
         // basic filters over it and mixes the result back into the scene by opacity x masks, or - with the
@@ -5468,12 +5622,15 @@ export class WebGPURenderer {
           const mattedPass = encoder.beginRenderPass({ colorAttachments: [{ view: layerView, loadOp: 'clear', storeOp: 'store', clearValue: { r: 0, g: 0, b: 0, a: 0 } }] });
           d.fn(mattedPass);
           mattedPass.end();
-          const compPass = encoder.beginRenderPass({ colorAttachments: [{ view: sceneView, loadOp: 'load', storeOp: 'store' }] });
-          compPass.setPipeline(gpu.matteCompositePipeline!);
-          compPass.setBindGroup(0, gpu.matteBindGroup!, [UNIFORM_ALIGN * mySlot]);
-          compPass.draw(3);
+          const compPass = encoder.beginRenderPass({ colorAttachments: [{ view: curScene, loadOp: 'load', storeOp: 'store' }] });
+          // B90: a blended matted layer composites its matted (premultiplied) result in its blend mode.
+          for (const pl of this.compositeSteps(gpu, 'matte', blendOf(d), gpu.matteCompositePipeline!)) {
+            compPass.setPipeline(pl);
+            compPass.setBindGroup(0, gpu.matteBindGroup!, [UNIFORM_ALIGN * mySlot]);
+            compPass.draw(3);
+          }
           compPass.end();
-          scenePass = encoder.beginRenderPass({ colorAttachments: [{ view: sceneView, loadOp: 'load', storeOp: 'store' }] });
+          scenePass = encoder.beginRenderPass({ colorAttachments: [{ view: curScene, loadOp: 'load', storeOp: 'store' }] });
           continue;
         }
         const needsBlur = hasBlur && !!d.blur;
@@ -5481,7 +5638,7 @@ export class WebGPURenderer {
         const needsGlow = !!d.glow;
         const needsBlurFx = !!d.blurFx;
         if (!needsBlur && !needsShadow && !needsGlow && !needsBlurFx) {
-          d.fn(scenePass);
+          (d.direct ?? d.fn)(scenePass);
           continue;
         }
 
@@ -5515,7 +5672,7 @@ export class WebGPURenderer {
           hPass.end();
 
           const vPass = encoder.beginRenderPass({
-            colorAttachments: [{ view: sceneView, loadOp: 'load', storeOp: 'store' }],
+            colorAttachments: [{ view: curScene, loadOp: 'load', storeOp: 'store' }],
           });
           vPass.setPipeline(gpu.shadowVPipeline);
           vPass.setBindGroup(0, gpu.shadowBindGroupV!, [UNIFORM_ALIGN * myShadowSlot]);
@@ -5524,45 +5681,50 @@ export class WebGPURenderer {
         }
 
         // Outer glow composites BEFORE the object (behind it).
-        if (needsGlow && d.glow!.mode === 'outer') runGlow(myGlowSlot, sceneView);
+        if (needsGlow && d.glow!.mode === 'outer') runGlow(myGlowSlot, curScene);
 
         // Object over the shadow/outer-glow, unless shadow-only or glow-only.
         const skipObject = (d.shadow?.onlyShadow) || (d.glow?.onlyGlow && !d.shadow);
         if (!skipObject) {
           if (needsBlur) {
             const composite = encoder.beginRenderPass({
-              colorAttachments: [{ view: sceneView, loadOp: 'load', storeOp: 'store' }],
+              colorAttachments: [{ view: curScene, loadOp: 'load', storeOp: 'store' }],
             });
-            composite.setPipeline(gpu.blurPipeline);
-            composite.setBindGroup(0, gpu.blurBindGroup!, [UNIFORM_ALIGN * myBlurSlot]);
-            composite.draw(3);
+            for (const pl of this.compositeSteps(gpu, 'blur', blendOf(d), gpu.blurPipeline)) {
+              composite.setPipeline(pl);
+              composite.setBindGroup(0, gpu.blurBindGroup!, [UNIFORM_ALIGN * myBlurSlot]);
+              composite.draw(3);
+            }
             composite.end();
           } else if (needsBlurFx && blurFxPlan && blurFxPlan.main[myBlurFxSlot] >= 0) {
             // The layer Blur ran: composite the BLURRED isolated layer (premultiplied-over). Redrawing
             // d.fn here (as before B11b-gpu) put the sharp layer back, so the blur never showed.
             const objPass = encoder.beginRenderPass({
-              colorAttachments: [{ view: sceneView, loadOp: 'load', storeOp: 'store' }],
+              colorAttachments: [{ view: curScene, loadOp: 'load', storeOp: 'store' }],
             });
-            objPass.setPipeline(gpu.layerOverPipeline);
-            objPass.setBindGroup(0, gpu.layerOverBindGroup!);
-            objPass.draw(3);
+            for (const pl of this.compositeSteps(gpu, 'layerOver', blendOf(d), gpu.layerOverPipeline)) {
+              objPass.setPipeline(pl);
+              objPass.setBindGroup(0, gpu.layerOverBindGroup!);
+              objPass.draw(3);
+            }
             objPass.end();
           } else {
             const objPass = encoder.beginRenderPass({
-              colorAttachments: [{ view: sceneView, loadOp: 'load', storeOp: 'store' }],
+              colorAttachments: [{ view: curScene, loadOp: 'load', storeOp: 'store' }],
             });
-            d.fn(objPass);
+            (d.direct ?? d.fn)(objPass);
             objPass.end();
           }
         }
 
         // Image glow (bloom) and inner glow composite AFTER the object (on top).
-        if (needsGlow && d.glow!.mode !== 'outer') runGlow(myGlowSlot, sceneView);
+        if (needsGlow && d.glow!.mode !== 'outer') runGlow(myGlowSlot, curScene);
 
         scenePass = encoder.beginRenderPass({
-          colorAttachments: [{ view: sceneView, loadOp: 'load', storeOp: 'store' }],
+          colorAttachments: [{ view: curScene, loadOp: 'load', storeOp: 'store' }],
         });
       }
+      closeGroup();
       scenePass.end();
 
       // Blit the composited scene to the target (swapchain or precomp texture).

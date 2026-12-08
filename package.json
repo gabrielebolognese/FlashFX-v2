@@ -96,6 +96,7 @@
     "gpu:shape-contours": "node scripts/gpu-shape-contours.mjs",
     "gpu:liquid-text": "node scripts/gpu-liquid-text.mjs",
     "gpu:adjustment": "node scripts/gpu-verify-adjustment.mjs",
+    "gpu:blend": "node scripts/gpu-blend.mjs",
     "gpu:glass": "node scripts/gpu-glass.mjs",
     "gpu:agent-runtime": "node scripts/gpu-verify-agent-runtime.mjs",
     "gpu:anim-props": "node scripts/gpu-verify-anim-props.mjs",

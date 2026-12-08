@@ -165,6 +165,7 @@ const BOOLEAN_OPS = ['union', 'intersection', 'difference', 'xor'] as const;
 const MASK_TYPES = ['rectangle', 'ellipse', 'star', 'polygon'] as const;
 const MASK_REVEALS = ['irisIn', 'wipeRight', 'wipeLeft', 'wipeDown', 'wipeUp'] as const;
 const TRACK_MATTES = ['alpha', 'alphaInv', 'luma', 'lumaInv'] as const;
+const BLEND_MODE_VALUES = ['normal', 'darken', 'multiply', 'colorBurn', 'lighten', 'screen', 'colorDodge', 'add', 'overlay', 'softLight', 'hardLight', 'difference', 'exclusion'] as const;
 const EFFECTOR_TYPES = ['random', 'falloff', 'step', 'time', 'target'] as const;
 const PHYSICS_ROLES = ['kinematic', 'dynamic', 'static', 'ghost'] as const;
 const MOTION_PRINCIPLES = ['anticipation', 'follow-through', 'squash-stretch', 'stagger'] as const;
@@ -342,7 +343,7 @@ export const AGENT_ACTIONS: readonly AgentActionSpec[] = [
   { id: 'editor.selectAllLayers', store: 'editor', method: 'selectAllLayers', undoable: false, params: [], description: 'Select every layer.' },
   { id: 'editor.deselectAll', store: 'editor', method: 'deselectAll', undoable: false, params: [], description: 'Clear the selection.' },
   { id: 'editor.updateLayerProperty', store: 'editor', method: 'updateLayerProperty', undoable: true,
-    description: 'Set any layer field by dot-path (arrays by index). For an animatable property set "<path>.defaultValue" (its un-keyframed value). Colours are RGBA 0..1. Examples: "transform.position.defaultValue" -> [960,540]; "transform.opacity.defaultValue" -> 0.5; "content.spans.0.style.fontSize" -> 120; "content.spans.0.style.color" -> [1,0.8,0.2,1]; "shape.fillColor" -> [1,0,0,1]; "blendMode" -> "screen".',
+    description: 'Set any layer field by dot-path (arrays by index). For an animatable property set "<path>.defaultValue" (its un-keyframed value). Colours are RGBA 0..1. Examples: "transform.position.defaultValue" -> [960,540]; "transform.opacity.defaultValue" -> 0.5; "content.spans.0.style.fontSize" -> 120; "content.spans.0.style.color" -> [1,0.8,0.2,1]; "shape.fillColor" -> [1,0,0,1]. For the blend mode use editor.setBlendMode (only normal / add / screen / multiply render).',
     params: [LAYER_ID, { name: 'path', type: 'string' }, { name: 'value', type: 'unknown' }] },
   { id: 'editor.renameLayer', store: 'editor', method: 'renameLayer', undoable: true,
     description: 'Rename a layer.', params: [{ name: 'id', type: 'string' }, { name: 'name', type: 'string' }] },
@@ -585,6 +586,10 @@ export const AGENT_ACTIONS: readonly AgentActionSpec[] = [
     description: 'Matte a layer by the layer directly above it (undefined clears). Pass matteLayerId to name the matte: the stack is re-ordered first so that layer sits directly above (each on its own track, no clip changes time), in the same undo step.',
     params: [LAYER_ID, { name: 'mode', type: 'string | undefined', values: TRACK_MATTES },
       { name: 'matteLayerId', type: 'string', optional: true, description: 'The layer to use as the matte (e.g. a shape created after a video).' }] },
+
+  { id: 'editor.setBlendMode', store: 'editor', method: 'setBlendMode', undoable: true,
+    description: "How a layer composites with what is below it (B90). add = linear dodge (light: fire, flares, sparks, light leaks on black), screen = soft lighten (glows, haze; black disappears), multiply = darken (shadows, grime, paper; white disappears), normal = over. Works on shape / pen path / text / image / video / particle / precomp / pattern / lottie layers, in render_frame and export, with the layer's blur / glow / shadow / motion blur / track matte. The other modes are stored but draw as Normal for now. Unknown modes and audio / camera / adjustment layers are ignored.",
+    params: [LAYER_ID, { name: 'mode', type: 'string', values: BLEND_MODE_VALUES }] },
 
   // ----- effects / adjustment -----
   { id: 'editor.enableLayerEffect', store: 'editor', method: 'enableLayerEffect', undoable: true,
@@ -1020,6 +1025,11 @@ export const AGENT_FEATURES: readonly AgentFeature[] = [
     notes: 'The matte is the layer directly above in the render stack. editor.setTrackMatte(layerId, mode, matteLayerId) re-stacks first so the named layer is the matte (B65: a shape created after a video can land on a track below it).' },
 
   // effects / adjustment
+  { id: 'effects.blend-modes', area: 'effects', name: 'Layer blend modes: Add / Screen / Multiply',
+    description: 'A layer composites onto what is below it in Add (linear dodge), Screen or Multiply instead of Normal: fire / spark / flare / light-leak elements on black, haze and glow plates, grime and shadow overlays. Applies to the whole layer (a particle layer blends as one canvas, a precomp as one image), with its blur / glow / shadow / motion blur / track matte, in preview, render_frame and export.',
+    ui: 'Inspector > Layer > Blend dropdown',
+    actions: ['editor.setBlendMode'], status: 'partial',
+    notes: "Rendered: normal, add, screen, multiply. Stored but drawn as Normal (B11c-gpu): darken, lighten, color burn / dodge, overlay, soft / hard light, difference, exclusion. add = min(1, below + layer x alpha) (brighter than the W3C formula only where a semi-transparent pixel clips); screen and multiply follow the W3C formula exactly. Inside a precomp a blended layer blends with the precomp's own contents (over transparent areas it looks Normal), then the precomp composites with its own mode. Glow / shadow of a blended layer composite as usual (the glow is additive anyway); the object itself blends. Cloner copies use the source layer's mode; text glyph stamps blend one by one." },
   { id: 'effects.motion-blur', area: 'effects', name: 'Motion blur',
     description: 'Per-layer motion blur from the layer movement (position, rotation, scale), with a composition shutter angle / phase and sample count. Text animators blur per glyph.',
     ui: 'Select a layer > Inspector > Effects > Motion Blur (per-layer shutter); Toolbar > composition settings > Shutter / MB Samples',

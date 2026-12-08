@@ -1,0 +1,57 @@
+{
+  "id": "light-flash",
+  "name": "Light flash (additive exposure hit)",
+  "category": "accent",
+  "description": "A full-frame light hit that lifts everything below it instead of covering it: a warm plate in Add (or Screen) mode jumps to its peak in a frame or two and decays with an ease-out. Black in the plate would add nothing, so it reads as light, not as a coloured card. Use it on an impact, a cut, a muzzle flash or a beat drop; stack it above the shot it hits (creation order is stacking order). For a local flare, scale the plate down and move it, or use any blurred bright layer with editor.setBlendMode.",
+  "source": [
+    "r05 white flash on an impact / boom moment: 2 f60 up, 4-6 f60 down (TASTE.md 10), here as additive light (B90 blend modes)",
+    "Impact track brief (Dec 2026): one exposure flash per impact over footage and CG"
+  ],
+  "taste": [
+    "TASTE.md 10 Transitions (white flash)", "TASTE.md 3 Timing (fast in, slow out)"
+  ],
+  "params": {
+    "color": { "type": "color", "default": "#ffd9a8", "description": "Flash colour (warm white by default; the plate adds this colour to the image)." },
+    "peak": { "type": "number", "default": 0.85, "min": 0, "max": 1, "description": "Peak strength (the plate opacity at the hit)." },
+    "attack": { "type": "number", "default": 1, "min": 0, "description": "Frames at 30 fps from 0 to the peak (r05: 1; 0 = the hit frame is already at the peak)." },
+    "decay": { "type": "number", "default": 3, "min": 1, "description": "Frames at 30 fps from the peak back to 0 (r05: 2-3; 8-12 for a slow exposure bloom)." },
+    "mode": { "type": "enum", "enum": ["add", "screen"], "default": "add", "description": "add = hard, hot light (can clip to white); screen = softer, never clips." },
+    "name": { "type": "string", "default": "Flash", "description": "Layer name." }
+  },
+  "length30": "attack + decay + 1",
+  "checkFrames30": ["attack", "attack + decay * 0.3", "attack + decay"],
+  "lets": {
+    "pF": "start + f(attack)",
+    "eF": "start + f(attack) + f(decay)"
+  },
+  "steps": [
+    {
+      "id": "plate",
+      "action": "editor.addShapeLayer",
+      "args": { "opts": { "type": "rectangle", "x": "{{CX - PX}}", "y": "{{CY - PY}}", "width": "{{W}}", "height": "{{H}}", "radius": 0, "fill": "{{color}}", "name": "{{name}}" } },
+      "layer": true,
+      "root": true
+    },
+    { "let": { "L": "@plate.result" } },
+    { "action": "editor.setBlendMode", "args": { "layerId": "{{L}}", "mode": "{{mode}}" } },
+    {
+      "when": "attack > 0",
+      "action": "editor.setKeyframes",
+      "args": { "layerId": "{{L}}", "propertyPath": "transform.opacity", "keyframes": [
+        { "frame": "{{start}}", "value": 0, "ease": "linear" },
+        { "frame": "{{pF}}", "value": "{{peak}}", "ease": "cubicOut" },
+        { "frame": "{{eF}}", "value": 0, "ease": "hold" }
+      ] }
+    },
+    {
+      "when": "attack == 0",
+      "action": "editor.setKeyframes",
+      "args": { "layerId": "{{L}}", "propertyPath": "transform.opacity", "keyframes": [
+        { "frame": "{{start}}", "value": "{{peak}}", "ease": "cubicOut" },
+        { "frame": "{{eF}}", "value": 0, "ease": "hold" }
+      ] }
+    }
+  ],
+  "returns": { "layerId": "{{L}}", "peakFrame": "{{pF}}", "endFrame": "{{eF}}" },
+  "example": { "params": {}, "startFrame": 30 }
+}

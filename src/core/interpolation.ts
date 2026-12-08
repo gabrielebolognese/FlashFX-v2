@@ -81,6 +81,7 @@ import { linearSourceSeconds, sourceFrameFromSeconds, frameBlendSplit } from './
 import { applyResolvedModifiers, evalPathKeyframes, repeaterTransforms, type ResolvedShapeModifier, type RepeaterCopy } from './shapeModifiers';
 import { expressionManager } from '../expressions/manager';
 import type { ExpressionContext, KeyframeData } from '../expressions/types';
+import { layerBlendKey } from './effects/blendModes';
 
 // ---------------------------------------------------------------------------
 // Expression resolution context. Set before resolving each layer so that
@@ -1688,11 +1689,16 @@ export function resolveFrame(composition: Composition, frame: number, ctx?: Reso
         if (resolvedVideo) {
           const vMasks = resolveMasks(layer.masks, frame);
           const vRefine = resolveRefineEdge(layer.refineEdge, vMasks.length);
+          // B90: under add / screen / multiply both frame-mix frames are blended onto the scene, so the
+          // crossfade splits the opacity (1 - mix for frame A, mix for frame B): exact for add (linear),
+          // close for screen / multiply. Normal keeps the over-crossfade (frame B over frame A at mix).
+          const fbMix = resolvedVideo.sourceFrameB != null && resolvedVideo.blendMix && resolvedVideo.interp !== 'flow' ? resolvedVideo.blendMix : 0;
+          const splitMix = fbMix > 0 && layerBlendKey(layer.blendMode) !== null;
           resolvedLayers.push({
             id: layer.id,
             visible: true,
             blendMode: layer.blendMode,
-            transform: worldTransform,
+            transform: splitMix ? { ...worldTransform, opacity: worldTransform.opacity * (1 - fbMix) } : worldTransform,
             video: resolvedVideo,
             mask: resolveMask(layer.masks, frame),
             masks: vMasks,

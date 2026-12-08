@@ -18,7 +18,7 @@ import type { TrackMatteMode } from '../../core/trackMatte';
 import type { MaskMode, RefineEdge } from '../../core/types';
 import { replaceSpansText } from '../../core/textRuns';
 import type { ShapeLayer, TextLayer, VideoLayer, ImageLayer, AdjustmentLayer, AudioLayer, ParticleLayer, GenerativePatternLayer, CameraLayer, AnimationItemLayer, LottieIconLayer, AnimatableProperty, Vec2, Vec4, RectangleShape, CircleShape, StarShape, PolygonShape, MotionPathAnchor, MotionPathLoop, Mask, MaskType, Layer, LayerShadow, LayerGlow, LayerBlur, BlurType, GlowMode, LayoutObjectLayer, LayoutContainerLayer, TextSpanStyle, TextLayoutConfig, TextGradientFill, ShapeModifierType, BlendMode } from '../../core/types';
-import { BLEND_MODES, BLEND_MODE_META } from '../../core/effects/blendModes';
+import { BLEND_MODES, BLEND_MODE_META, BLENDABLE_LAYER_TYPES, isLayerBlendRendered } from '../../core/effects/blendModes';
 import { GLOW_PRESETS, applyGlowPreset } from '../../core/effects/glowParams';
 
 // Safe fallbacks so the Text inspector renders even for a text layer with missing/empty content or
@@ -347,6 +347,7 @@ function InspectorTabContent({ tab, layer }: { tab: InspectorTab; layer: Layer }
   const currentFrame = useTimelineStore((s) => s.currentFrame);
   const updateLayerProperty = useEditorStore((s) => s.updateLayerProperty);
   const setTrackMatte = useEditorStore((s) => s.setTrackMatte);
+  const setBlendMode = useEditorStore((s) => s.setBlendMode);
   const addKeyframe = useEditorStore((s) => s.addKeyframe);
   const setLayerAnchor = useEditorStore((s) => s.setLayerAnchor);
   const toggleLayer3D = useEditorStore((s) => s.toggleLayer3D);
@@ -753,19 +754,25 @@ function InspectorTabContent({ tab, layer }: { tab: InspectorTab; layer: Layer }
             </select>
           </div>
         )}
-        {/* Blend mode (B11c): how this layer composites with what's below. Authored + persisted +
-            resolved now; content-layer rendering of non-normal modes is browser-gated (B11c-gpu). */}
-        {['shape', 'text', 'video', 'image', 'generativePattern', 'lottieIcon'].includes(layer.type) && (
-          <div className="flex items-center gap-2 mt-1">
-            <label className="text-caption text-slate-500 w-14 flex-shrink-0">Blend</label>
-            <select
-              value={layer.blendMode ?? 'normal'}
-              onChange={(e) => updateLayerProperty(layer.id, 'blendMode', e.target.value as BlendMode)}
-              className="flex-1 rounded border border-hairline bg-[#0e1726] px-1.5 py-0.5 text-caption text-slate-200 focus:border-accent focus:outline-none"
-            >
-              {BLEND_MODES.map((m) => <option key={m} value={m}>{BLEND_MODE_META[m].label}</option>)}
-            </select>
-          </div>
+        {/* Blend mode (B11c, rendered since B90): how this layer composites with what's below. Normal, Add,
+            Screen and Multiply render; the other modes are stored and draw as Normal until B11c-gpu, which
+            the hint under the dropdown says. */}
+        {BLENDABLE_LAYER_TYPES.includes(layer.type) && (
+          <>
+            <div className="flex items-center gap-2 mt-1">
+              <label className="text-caption text-slate-500 w-14 flex-shrink-0">Blend</label>
+              <select
+                value={layer.blendMode ?? 'normal'}
+                onChange={(e) => setBlendMode(layer.id, e.target.value as BlendMode)}
+                className="flex-1 rounded border border-hairline bg-[#0e1726] px-1.5 py-0.5 text-caption text-slate-200 focus:border-accent focus:outline-none"
+              >
+                {BLEND_MODES.map((m) => <option key={m} value={m}>{BLEND_MODE_META[m].label}</option>)}
+              </select>
+            </div>
+            {!isLayerBlendRendered(layer.blendMode ?? 'normal') && (
+              <p className="mt-0.5 pl-16 text-caption text-slate-500">Draws as Normal for now (Add, Screen and Multiply render).</p>
+            )}
+          </>
         )}
       </Section>
 

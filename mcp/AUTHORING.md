@@ -407,6 +407,12 @@ Never leave real motion on linear (the default for `addKeyframe`), except progre
 
 ## 8. Effects, images, particles
 
+- **Blend modes (B90).** `editor.setBlendMode { layerId, mode }`: `add` (fire / sparks / flares / light leaks on
+  black, a flash frame), `screen` (soft lighten, never clips: haze, glow plates), `multiply` (shadows, grime;
+  white vanishes), `normal`. Works on shape / pen path / text / image / video / particle / precomp layers, with
+  their blur / glow / shadow / motion blur / track matte, in `render_frame` and export. The other modes are
+  stored but draw as Normal. Recipe `light-flash` = a warm Add plate that hits and decays on an impact. Details
+  and limits: `docs/IMPACT-TOOLKIT.md`.
 - **Effects on text and shapes (B57).** `agent.applyLayerEffects { layerId, effects: [{ effect, params? }], mode? }`
   puts an effect stack on any visual layer. A text / shape / video layer is first nested in a precomp
   (it stays editable inside: `editor.enterPrecomp { compositionId }`), and the stack runs on the precomp

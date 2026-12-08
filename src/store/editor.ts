@@ -5,7 +5,8 @@ import { buildMaskReveal, type MaskRevealKind } from '../core/maskReveal';
 import { insertPointOnSegment, applyVertexType } from '../core/pathVertexOps';
 import { pathMaskFromComp } from '../core/maskPath';
 import type { TrackMatteMode } from '../core/trackMatte';
-import type { LayerEffect, RefineEdge, ImageLayer, AdjustmentLayer, PrecompLayer, TextSpanStyle } from '../core/types';
+import type { LayerEffect, RefineEdge, ImageLayer, AdjustmentLayer, PrecompLayer, TextSpanStyle, BlendMode } from '../core/types';
+import { BLEND_MODES, BLENDABLE_LAYER_TYPES } from '../core/effects/blendModes';
 import { setBaseSpanStyle, styleTextRange as styleSpansRange, clearTextStyles as clearSpanStyles, wordRanges, type RunStylePatch } from '../core/textRuns';
 import { clampRefineEdge } from '../core/refineEdge';
 import { cloneEffectStack } from '../core/effects/effectStack';
@@ -641,6 +642,12 @@ interface EditorState {
   /** Track matte (B10b): set/clear how this layer is matted by the layer directly above it. */
   /** `matteLayerId` (B65): re-stack first so that layer is the one directly above (one undo step). */
   setTrackMatte: (layerId: string, mode: TrackMatteMode | undefined, matteLayerId?: string) => void;
+  /**
+   * B90: how a content layer composites with what is below it (one undo step). Add / Screen / Multiply
+   * (and Normal) render; the other modes are stored and draw as Normal until B11c-gpu. Ignores unknown
+   * modes and layers without pixels (audio, camera, group, cloner, adjustment).
+   */
+  setBlendMode: (layerId: string, mode: BlendMode) => void;
   /** Refine Edge (B10e): set / clear the colour-aware matte-edge refinement of an image / video layer.
    *  Batch-aware (a slider drag is one undo step). */
   setRefineEdge: (layerId: string, refine: RefineEdge | undefined) => void;
@@ -6957,6 +6964,16 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       execute: () => { set({ composition: newComp }); },
       undo: () => { set({ composition: oldComp }); },
     });
+  },
+
+  setBlendMode: (layerId, mode) => {
+    if (!BLEND_MODES.includes(mode)) return;
+    const { composition } = get();
+    const layer = composition.layers.find((l) => l.id === layerId);
+    if (!layer || !BLENDABLE_LAYER_TYPES.includes(layer.type) || (layer.blendMode ?? 'normal') === mode) return;
+    const oldComp = composition;
+    const comp: Composition = { ...composition, layers: composition.layers.map((l) => (l.id === layerId ? ({ ...l, blendMode: mode } as Layer) : l)) };
+    exec({ label: 'Set Blend Mode', execute: () => set({ composition: comp }), undo: () => set({ composition: oldComp }) });
   },
 
   setTrackMatte: (layerId, mode, matteLayerId) => {
