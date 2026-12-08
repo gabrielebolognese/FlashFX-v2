@@ -49,6 +49,15 @@ nohup bash scripts/run-batches.sh > docs/auto-run.console.log 2>&1 &
 disown
 ```
 
+**On Windows (PowerShell)**, `scripts/run-batches.ps1` does the same and also keeps the PC
+awake while the run lasts (all arguments pass through to `run-batches.sh`):
+
+```powershell
+Start-Process powershell -WindowStyle Hidden -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File','scripts/run-batches.ps1','--max-batches','14'
+```
+
+Stop it with `Stop-Process -Id ((Get-Content docs/auto-run.pid) -split ' ') -Force`.
+
 Then you can close the window. Watch it later with `tail -f docs/auto-run.log`, and stop
 it with `pkill -f run-batches.sh`. (A plain `bash scripts/run-batches.sh` also works but
 dies if that terminal closes.)

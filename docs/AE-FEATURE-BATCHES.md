@@ -52,7 +52,7 @@ The implementation plan for [`AFTER-EFFECTS-PREMIUM-FEATURES.md`](./AFTER-EFFECT
 | B11b | Adjustment layers - type + pure coverage resolver + resolve wiring + create UX + persist (harnessed) | ✅ | medium |
 | B11b-gpu | Adjustment apply-below composite (RTT below-layers → effect stack → blit back; multipass surgery) | ✅ (headless-GPU verified; in-app eyeball owed) | **heavy** |
 | B11c | Blend modes - W3C enum + pure reference math + routing table + Inspector dropdown (harnessed) | ✅ | medium |
-| B11c-gpu | Content-layer blend rendering (hardware pipeline variants + dst-dependent scene composite) + cross-class effect reorder (multipass) | ⬜ (browser) ▶ **next** | **heavy** |
+| B11c-gpu | Content-layer blend rendering (hardware pipeline variants + dst-dependent scene composite) + cross-class effect reorder (multipass) (the add / screen / multiply slice is B90) | ⬜ (browser) | **heavy** |
 | B12 | Glow & light finishing - bloom mode + light-finish presets + param model + type scaffold (harnessed) | ✅ | medium |
 | B12-gpu | Bloom downsample pyramid + light-wrap pass + star glints/streaks (WGSL) | ⬜ (browser) | **heavy** |
 | B13 | Stylise & cinematic finish - curated stylise presets over existing effects (harnessed) | ✅ | medium |
@@ -74,14 +74,14 @@ The implementation plan for [`AFTER-EFFECTS-PREMIUM-FEATURES.md`](./AFTER-EFFECT
 | B21-sim | Spring/rope/chain joints + soft-body via Rapier joints (browser/WASM) | ⬜ (browser) | **heavy** |
 | B22 | 3D objects & extrusion (extruded text/logos, materials) | ⏭️ skip (3D) | **heavy** |
 | B23 | Destruction generators - Voronoi fracture + explosion trajectory + card-dance grid/stagger engines (harnessed) | ✅ | medium |
-| B23-render | Resolve/store expansion of shatter + card-dance into rendered clipped pieces | ⬜ (browser) | medium |
+| B23-render | Resolve/store expansion of shatter + card-dance into rendered clipped pieces | ⏭️ skip (superseded by B101) | medium |
 | B24 | Deformation & warp - puppet pin-mesh engine + deform presets over existing warps (harnessed) | ✅ | medium |
 | B24-render | Puppet mesh-warp render (warp the layer texture through the deformed triangle mesh) | ⬜ (browser) | medium |
 | B25 | Character rigging - 2-bone IK + FABRIK + rubber-hose + joystick blend solvers (harnessed) | ✅ | **heavy** |
 | B25-rig | Rig binding (attach layers to a chain, pin/target handles) + limb render + rig UI | ⬜ (browser) | **heavy** |
 | B26 | Transitions & preset system - harden the preset engine + whip/spin transitions (harnessed) | ✅ | light |
 | B27 | Tracking & match-move - corner-pin homography + match-move/stabilize transform math (harnessed) | ✅ | **heavy** |
-| B27-track | The tracker: follow point/planar features across video frames (NCC/optical-flow, browser) + UI | ⬜ (browser) | **heavy** |
+| B27-track | The tracker: follow point/planar features across video frames (NCC/optical-flow, browser) + UI | ⏭️ skip (superseded by B99) | **heavy** |
 | B28 | Keying - YCbCr chroma key + luma key + despill + choke/feather matte math (harnessed) + CPU-bake Chroma Key image tool (renders now) | ✅ | medium |
 | B28-gpu | Live per-layer WGSL keyer: upgrade the frozen chromaKey effect (id 163) to YCbCr Cb/Cr distance + key-channel despill + multi-param/color-picker UI | ⬜ (browser) | medium |
 | B29 | Footage cleanup & beauty - denoise + edge-preserving skin retouch (frequency separation, face-limited) + deflicker gain math (harnessed) + CPU-bake Retouch image tool (renders now) | ✅ | **heavy** |
@@ -139,7 +139,7 @@ The implementation plan for [`AFTER-EFFECTS-PREMIUM-FEATURES.md`](./AFTER-EFFECT
 | B76 | Refs: design-tool UI kit - pen / crosshair / rotate / direct-select cursor icons, a selection box with handles that follows a layer's bounds, anchor squares, live dX / dY / W / H / angle tooltip readouts, smart-guide labels (extends the B51 cursor rig) (r11) | ✅ (headless-GPU verified) | medium |
 | B77 | Refs: text style keyframes - hold-keyed font family / weight / style switches on one text layer (type-style switcher) (r10) | ✅ (headless-GPU verified) | light |
 | B78 | Refs: soft freeform matte - a blurred / feathered shape used as a track matte keeps its blur (flower-shaped soft reveal) (r10) | ⬜ (browser) | medium |
-| B79 | Refs: person matte on footage (AI roto) - creator pops out over a divider (r09); fallback a pre-keyed stand-in clip | ⬜ (browser) | **heavy** |
+| B79 | Refs: person matte on footage (AI roto) - creator pops out over a divider (r09); fallback a pre-keyed stand-in clip | ⏭️ skip (superseded by B97) | **heavy** |
 | B80 | Refs: outline text robustness - `editor.outlineTextLayer` on imported fonts, and glyphs with separate parts (i, j, !, :) keep the dot / second contour (r11, read in the code) | 🟡 multi-part glyphs fixed by B83 (even-odd contour fill); imported fonts still refused | light |
 | B81 | Refs: 3D card swarm - one call builds ~16 flat UI cards + ~12 prompt pills as 3D layers at different depths under one cluster whose yaw orbits them (true 3D parenting), seeded no-overlap layout, placeholder UI cards or image / layer sources; pairs with a camera dolly / tilt (r10 S10, S9.E2) | ✅ (headless-GPU verified) | medium |
 | B82 | Refs: typing prompt box - one-call editable prompt / search box (`agent.addPromptBox`): per-character typing schedule (cps / duration / explicit frames, eased rate), arrival colour (new glyphs pink -> white), gradient caret, send press + flash, chip row, slide-in / pop, centred typing, autoGrow, password mask (r10 S3 / S4 / S7 / S11 / S12, r06, r04) | ✅ (headless-GPU verified) | medium |
@@ -150,6 +150,18 @@ The implementation plan for [`AFTER-EFFECTS-PREMIUM-FEATURES.md`](./AFTER-EFFECT
 | B87 | Replicas wave 3: design-kit units and targets - agent.addReadout shows comp px (the reference shows artboard units on a zoomed canvas) and clips longer values; addSelectionBox / addReadout reject text layers; a selection box is 10 layers and anchor squares one layer per vertex (r11); see B80 for outlineTextLayer on imported fonts | ⬜ | light |
 | B88 | Replicas wave 3: small API / render defects - setTextCounter drops a label's prefix / suffix when the number span merges back (r08); trim paths no-op on circle layers (r01); setShapeDash no-op on rectangles (r09); a named track matte breaks after a later import lands on the matted clip's track (r07); radial gradient position 100 = bbox corner, so a circle shows a disc edge (r08); MCP responses garble non-ASCII text (U+00B7 read back as U+00C2 U+00B7) (r08); thermalVision / gradientMap / duotone palettes not parameterised (r09); agent.addPromptBox is single-line (r10); agent.addCursor pre-scales its group by size / 20 (r10) | ⬜ | light |
 | B89 | Replicas wave 3: exporter colour on gradient grounds - export_mp4 renders blue radial / linear gradient background layers with a visibly violet, banded centre that render_frame did not show (r03 S1 / S7 / S10 / S11 / S21, fg 0.81 -> 0.73 on S7 with no build change; evidence artifacts/replicas/r03/w3diag/s7.png); also cloner copies ignore motionBlur (r04 photo ring) | ✅ (Nov 2026, engine session 27 Nov: the tint was a BT.601 decode of BT.709 video in the compare tooling, not the exporter (fixed in compare_replica.py stills + the reference extractor); cloner copies now streak along their own paths, headless-GPU verified) | medium |
+| B90 | Impact track: content-layer blend modes Add / Screen / Multiply on image, video, precomp, particle, shape, text (scoped slice of B11c-gpu) | ⬜ (browser) ▶ **next** | **heavy** |
+| B91 | Impact track: finishing effects - effect stack on video, shockwave ring, halation, low-res upscale + sharpen, spin blur, grain v2, keyframeable filters / blur centre | ⬜ (browser) | medium |
+| B92 | Impact track: Impact Shake keyframe assistant (decaying, directional recoil) + recipe | ⬜ | light |
+| B93 | Impact track: audio toolkit - SFX synth, extracted audio assets, video-audio sync fixes, per-layer gain, lookahead limiter | ⬜ | medium |
+| B94 | Impact track: Scene3D layer foundation (real 3D: meshes, lights, orbit camera, scene time) | ⬜ | **heavy** |
+| B95 | Impact track: Scene3D GPU render (depth + MSAA mesh pass, lighting, premultiplied composite) | ⬜ (browser) | **heavy** |
+| B96 | Impact track: Scene3D content kit - low-poly humanoid + pose rig, rifle, casing physics, extruded 3D text, debris, muzzle flash | ⬜ | **heavy** |
+| B97 | Impact track: video matting - person silhouette matte bake + one-click track matte (supersedes B79) | ⬜ (browser) | **heavy** |
+| B98 | Impact track: optical-flow slow motion - dense flow + interpolated-frame bake used by time remap | ⬜ (browser) | **heavy** |
+| B99 | Impact track: point tracker - track a point, bake to keyframes / match-move (supersedes B27-track) | ⬜ (browser) | **heavy** |
+| B100 | Impact track: depth from a single frame + Scene3D depth plane (2.5D parallax) | ⬜ (browser) | **heavy** |
+| B101 | Impact track: fracture / shatter render (supersedes B23-render) | ⬜ (browser) | medium |
 | PB1 | Playback: decoded-frame LRU on the mediabunny path (backward/oscillating scrubs hit the cache instead of re-walking the GOP) | ✅ | medium |
 | PB2a | Playback: keyframe-snap-then-refine on far seeks (kills the scrub freeze) | ✅ | medium |
 | PB2b | Playback: real half-res proxy decode (cuts 4K upload/convert cost during scrub) | ✅ | heavy |
@@ -1419,3 +1431,109 @@ footage-person-matte = B79, outline-imported-fonts = B80.
   static / frame 0 / closed shutter sharp, comp shutter, base byte-identity); `gpu:cloner-blur` 5/5 (tangential sigma
   20.07 -> 20.63 vs 20.58 predicted, radial unchanged, light conserved, source switch identical, rest frame identical,
   export_mp4 smears too). Evidence: `artifacts/engine/session-2026-11-27/{cloner-blur,colour}`.
+
+## Impact track (B90-B101, Dec 2026)
+
+Source: the founder's brief (2026-12-08) for a 10 s vertical "impact" video (1080x1920, 30 fps, 300 frames, with audio) built entirely inside FlashFX from low-res phone footage of a rifle at a shooting range (sport / range framing only). Three shots, one impact each, continuous transitions (a shockwave ring that drags the image into a whip, a silhouette matte that opens like a portal into a 3D world with a low-poly twin of the shooter), a finished sound design, one consistent film finish (grain, halation, slight chromatic aberration) over footage and CG. The brief's rule: anything the video needs that FlashFX lacks is built as a proper reusable feature (UI where it makes sense, exposed to the agent / MCP, a docs entry) and then used; nothing is faked with assets made outside FlashFX. A ~40 s trailer will be built on the same tools later, so they must be general, not one-offs. The video itself is assembled after this track by a founder session through the MCP (it is not a batch). An audit at HEAD 8c95f46 found the agent authoring surface (import_media, setClipTiming, render_frame / render_strip, export / import project), effect-param keyframes (B47 / B50), precomp transparency and precompose centring already shipped; these rows build only what is still missing.
+
+**Track rules (every B90-B101 session, on top of the standing rules):**
+- **Scope override (founder, 2026-12-08):** this track includes a REAL 3D scene layer (meshes, depth buffer, its own camera): B94, B95, B96, B100. The "2.5D only, never build 3D" rule still applies to the B18 / B22 rows, but it does NOT block these rows.
+- **Agent + docs:** every user-facing capability gets `AGENT_ACTIONS` entries + a feature (run `npm run agent:manifest`, pass `verify:agent-manifest`), a short section in `docs/IMPACT-TOOLKIT.md` (what it is, UI path, agent action ids + params, limits; the first batch creates the file), a pointer in `mcp/AUTHORING.md`, and a recipe in `mcp/recipes/` where a reusable move falls out naturally.
+- **GPU work is pixel-proven, not just compiled:** any WGSL / renderer change ships with a `gpu:*` harness (the `scripts/lib/headless-gpu.mjs` style, or `render_frame` pixels through the MCP like `gpu:anim-props`; headless Chrome runs WebGPU on this machine) that asserts real pixels, and the no-feature path stays byte-identical (when touching the shared compositor, pin the pre-batch renderer from git the way `gpu:adjustment` does). Run it and record the pass count in the batch log. Still list `(browser)` rows in `browser_pending` for the founder's in-app eyeball.
+- **Test footage:** the founder's clip is one level above the repo: `../WhatsApp Video 2026-12-05 at 21.02.23.mp4` (478x850 H.264, 30 fps, 15.6 s, AAC stereo 48 kHz; a man stands side-on aiming a rifle screen-right, muzzle tip near (0.77, 0.37) of the frame; visual shot frames ~108 / 174 / 258; static camera until ~frame 390). Use it for LOCAL verification of video features (matting, flow, tracking, depth, export). NEVER copy it into the repo, commit it, or commit frames / mattes / derivatives of it (family footage, and `main` deploys). Commit only synthetic fixtures generated by the harness.
+- **ML:** use the runtimes already in `package.json` (`@huggingface/transformers`, `@imgly/background-removal`); add no ML dependency. Prefer permissively licensed models and record model id + license in the docs entry. Models download at runtime; a feature must fail with a clear message, never silently fake a result, when a model cannot load.
+- **Frame purity + export parity:** everything renders identically in `render_frame` and `export_mp4` (same `resolveFrame` + renderer); bakes produce assets or keyframes that persist through save / load and the `.ffx` round-trip.
+- **Track end:** when the last Impact row (B101) is ✅, do NOT move `▶ **next**` to a non-Impact row. Set `needs_human: impact track complete - founder session assembles the video` in `docs/auto-batch-state.md` so the runner stops.
+
+## B90 - Content-layer blend modes: Add / Screen / Multiply ⬜ (browser)
+- **Delivers:** a scoped slice of B11c-gpu: `blendMode` add, screen and multiply (lighten too if it comes free) actually composite for image, video, precomp, particle, shape, path and text layers, in the fast path AND the multipass isolate-and-composite path (layers with glow / blur / shadow / track matte), in `render_frame` and export. Hardware blend-state pipeline variants (the generative-pattern layers already do this: reuse that), no destination read. Normal stays byte-identical. Particle layers: the layer blend applies to the particle canvas as a whole. Dst-dependent modes (overlay, soft light, ...) stay on B11c-gpu. Fix the misleading `blendMode -> screen` hint in `featureManifest.ts`; document in `mcp/AUTHORING.md`.
+- **Depends on:** nothing.
+- **Perf weight:** heavy (shared-compositor surgery: iterate live with the headless harness).
+- **Likely files:** `src/engine/renderer.ts`, `src/core/effects/blendModes.ts`, the Inspector blend dropdown, `src/agent/featureManifest.ts`.
+- **Verification:** gates + `gpu:blend` (each mode x layer class against the CPU maths in `blendModes.ts`, premultiplied edges, the multipass path, normal byte-identical vs a pinned pre-batch renderer).
+
+## B91 - Impact finishing effects ⬜ (browser)
+- **Delivers:**
+  - **Effect stack directly on VIDEO layers** (`effects` + basic `filters` on `VideoLayer`; stop zeroing them in the renderer's video path; the effect-stack store actions and the Filters panel accept video) so footage takes grade / sharpen / key / warp without a precomp wrap. `agent.applyLayerEffects` then applies to video directly.
+  - **Shockwave** warp effect (new frozen id): centre X / Y, radius, ring width, amplitude (push outward), chromatic split inside the ring, edge softness, optional brightness lift on the ring front. Works on any effect-stack layer including adjustment layers (comp-space centre there); every param keyframeable via the existing `effect.<type>.<i>` paths.
+  - **Halation** spatial effect: highlight threshold, radius, red-orange tint (default near #FF4A1A), amount: the film bleed around highlights.
+  - **Upscale / sharpen for low-res footage:** a reconstruction resample (Catmull-Rom bicubic or Lanczos-2 instead of bilinear when the layer is magnified) plus contrast-adaptive sharpening (CAS-style), so 480p footage scaled ~2.3x reads clean. A per-layer `sampling` setting is fine if cleaner than an effect.
+  - **Spin (rotational) blur** variant of `layer.blur` (today radial and zoom are the same look), and keyframeable `blur.centerX` / `blur.centerY`.
+  - **Keyframeable basic filters** (`filters.exposure` / `brightness` / `contrast` / `saturation` / `gamma`) on image / video / adjustment layers (flash frames, exposure punches).
+  - **Grain v2:** grain size + colour amount on the existing film grain (id and defaults stay backward compatible).
+  - Fix: `setLayerEffectParam` without `defaults` fills missing params with registry defaults instead of 0; bulge registry `paramCount` matches its 4 params.
+  - Filters panel entries, agent entries, docs.
+- **Depends on:** nothing (B47 / B50 keyframe paths exist).
+- **Perf weight:** medium (additive switch cases; prove video WITHOUT effects is byte-identical).
+- **Verification:** gates + pure CPU twins for shockwave displacement / halation / resample kernels (`verify:impact-effects`) + `gpu:impact-effects` (each effect changes pixels the way its twin predicts; a keyed shockwave radius moves the ring between two frames; video without effects byte-identical).
+
+## B92 - Impact Shake ⬜
+- **Delivers:** an **Impact Shake** keyframe assistant: a decaying shake baked to ordinary keyframes (so it gets motion blur, unlike an expression) on position (independent X / Y seeded noise, frame-pure), rotation and an optional scale punch, with a directional recoil bias (e.g. a kick right-to-left on the first frames), amplitude, frequency, decay half-life, duration and start frame; additive on top of existing keys; works on any layer including precomp, camera null and camera; light / medium / heavy presets. UI in AnimatePanel, an agent action, an `impact-shake` recipe, docs.
+- **Depends on:** nothing.
+- **Perf weight:** light.
+- **Verification:** gates + `verify:impact-shake` (decay envelope, determinism, bias direction, additive over existing keys, settles exactly to rest).
+
+## B93 - Audio toolkit ⬜
+- **Delivers:**
+  - **SFX synth** (pure DSP, seeded `mulberry32`, no WebAudio needed to generate): sub boom (pitch-swept sine + click, exponential decay), riser (noise + rising tone, length param), whoosh (band-passed noise sweep with a stereo pan direction param), reverse tail (a reverb-like tail reversed so it swells INTO a hit, optionally derived from a source clip's audio), impact transient (noise burst), room tone (shaped noise). Output -> WAV -> an audio asset in the project, persisted like imported audio. UI: "Generate Sound" in the media pool / audio menu with presets, params and preview; agent action returning the assetId (+ MCP passthrough).
+  - **Extract an audio segment from a video asset as its own audio asset** (today "Extract Audio" makes an audio layer pointing at the video asset and silently no-ops until lazy metadata exists).
+  - **Video-audio sync fixes:** preview + export read `startOffset` in different units from the picture and ignore `timeRemap` / `reversed` / `freezeSourceFrame` / speed; make video audio follow the picture's source time (at least speed, reverse and freeze; remap as piecewise-rate or muted with a clear warning if not feasible).
+  - **Per-layer gain** for video-embedded audio (today fixed 1.0) and a **true lookahead brickwall limiter** on the export master (ceiling param, default -1 dBFS, ~5 ms lookahead) applied to the rendered mix (replacing or after the DynamicsCompressor), the same limiter in preview for parity.
+  - Docs + agent entries; an `impact-sound` recipe (boom + reverse tail + whoosh placed around a hit frame) if natural.
+- **Depends on:** nothing.
+- **Perf weight:** medium.
+- **Verification:** gates + `verify:sfx-synth` (determinism, lengths, envelope shapes, pan direction, reverse tail ramps up) + `verify:limiter` (never exceeds the ceiling, lookahead catches a single-sample transient, transparent below threshold) + a browser export check that a placed transient lands on the requested frame (within 1 ms) and a sped-up video's audio stays in sync.
+
+## B94 - Scene3D layer foundation ⬜
+- **Delivers:** a first-class `scene3d` layer type wired through EVERY touch-point (`Layer` / `ResolvedLayer` / `TrackType`, factory, `resolveFrame`, the `validateLayer` case (unknown types are silently stripped on load), `schema/enums.ts`, store `addScene3DLayer`, menus, toolbar, track / clip colours, selection bounds, agent). Scene schema (plain strict TS): nodes with a parent hierarchy; transform channels as `AnimatableProperty` numbers (position xyz, rotation xyz, scale); a mesh source (primitive box / cylinder / capsule / sphere / cone / plane / extruded polygon; kit generators come in B96); a material (base colour, optional procedural pattern check / plaid / stripe, shading amount, emissive colour + intensity, opacity); lights (ambient, key directional, rim, point; intensities keyframeable); a camera (orbit target xyz, distance, azimuth, elevation, roll, fov; all keyframeable) and a **scene time** curve (seconds, default identity) so slow motion and speed ramps apply to everything time-driven inside the scene. Pure + harnessed: mesh builders (normals, flat-shading vertex split), scene evaluation -> world matrices + draw list, camera matrices with a tight near / far (reuse `core/mat4.ts`, add inverse / transpose); document y-up authoring vs comp y-down. The renderer SKIPS the type in this batch (no regression); B95 draws it. Minimal Inspector (camera, scene time, node list) and docs.
+- **Depends on:** nothing.
+- **Perf weight:** heavy (cache mesh builds by config hash).
+- **Verification:** gates + `verify:scene3d-core` (mesh validity: closed meshes, consistent winding, normals; hierarchy; camera matrices; scene time; frame purity; save / load + `.ffx` round-trip).
+
+## B95 - Scene3D GPU render ⬜ (browser)
+- **Delivers:** draw `scene3d` for real: its own render pass per layer (own encoder + submit like `tryFlowWarp`; not through `renderFrameUnsafe` recursion), pooled colour + `depth24plus` (+ 4x MSAA) textures pruned with a `retainOnly`, cleared transparent, its OWN uniform / vertex / index buffers (shared buffers written before a nested submit get clobbered), lambert key + fill + rim + ambient, flat shading for low-poly, emissive, procedural patterns, premultiplied output composited correctly (no dark fringes) through the image bucket so masks, track mattes, layer motion blur, blur / glow, the effect stack and B90 blend modes apply. Pipelines built per device (the export renderer has its own device); compile guarded with `pushErrorScope` so a WGSL error disables only scene3d. Export parity.
+- **Depends on:** B94, B90.
+- **Perf weight:** heavy.
+- **Verification:** gates + `gpu:scene3d` (depth occlusion order, faces toward the key light brighter, transparent background alpha 0 around the mesh, no dark fringe at premultiplied edges, a camera orbit moves pixels as the matrices predict, export renderer gives identical pixels, frames without scene3d byte-identical).
+
+## B96 - Scene3D content kit ⬜
+- **Delivers (pure generators + presets, drawn by B95):**
+  - **Low-poly humanoid** generator: parametric proportions, a joint rig (pelvis / spine / neck / head, shoulders / elbows / wrists, hips / knees / ankles) posed by keyframeable joint angles; clothing materials (plaid shirt via a procedural check pattern, dark vest, jeans with lighter rip patches, two-tone boots, ear-protection cups + band); a "Shooter, side-on, aiming" pose preset.
+  - **Stylized rifle** silhouette mesh (low detail on purpose: stock, receiver, magazine, barrel, sight) attachable to the hands.
+  - **Brass casings:** deterministic analytic physics (no Rapier): ejection velocity cone + spin, gravity, ground-plane bounces with restitution + friction, settle; driven by scene time so slow motion works; emitted at keyframed trigger times.
+  - **Extruded 3D text:** `text/outlineText.ts` contours -> earcut caps + side walls (+ optional chamfer), cached outside resolve (font loading is async) keyed by text + font + depth; works with the bundled condensed faces (Bebas Neue, Oswald).
+  - **Debris / dust:** instanced small rocks + soft dust billboards bursting from a point on the ground plane (seeded, scene-time driven); **muzzle flash:** emissive star / cone mesh + a point-light pulse.
+  - Scene templates (presets), Inspector controls for pose and emitters, agent actions, a `scene3d-*` recipe, docs.
+- **Depends on:** B94, B95.
+- **Perf weight:** heavy (cap instance counts; cache meshes).
+- **Verification:** gates + `verify:scene3d-kit` (rig forward-kinematics, casing bounces decay and never go below ground, determinism, scene-time scaling, text mesh watertight with holes in O / A / R, instance caps) + `gpu:scene3d-kit` (character + rifle + casings + text render with pixel sanity checks).
+
+## B97 - Video matting (person silhouette) ⬜ (browser)
+- **Delivers:** "Create silhouette matte" for a video layer (supersedes B79): per-frame foreground (person) segmentation over a frame range with the existing ML runtimes (judge quality on the founder clip locally), temporal smoothing against flicker, edge refine / feather / choke, baked into a **luma matte video asset** (encoded with the existing WebCodecs path) that persists in the project and the `.ffx`. One click adds it as a matte layer with matching timing (including the source layer's time remap / clip timing) and sets the track matte; the matte asset is also usable as a plain layer (glow outlines, ghost echoes, a portal shape). Progress + cancel UI, a clear error when the model cannot load, agent action, docs (model id + license).
+- **Depends on:** nothing.
+- **Perf weight:** heavy (inference in a worker / on the GPU; a bake, not live).
+- **Verification:** gates + `verify:matte-bake` (smoothing / refine / encode plan) + a browser harness on a SYNTHETIC clip (moving shape over a busy background, IoU threshold) + a local-only run on the founder clip with IoU / visual notes in the log (commit no outputs).
+
+## B98 - Optical-flow slow motion ⬜ (browser)
+- **Delivers:** real frame interpolation: dense optical flow (pyramidal Lucas-Kanade or equivalent, forward + backward, occlusion-aware blend) over decoded frames (GPU compute or a worker), producing an **interpolated high-frame-rate asset for a source range** (e.g. 4x / 8x between source frames N..M), baked once and persisted. A video layer's time remap then samples real in-between frames (a `retimeInterp: 'flowBake'` mode, or automatic when a bake covers the range). `render_frame` and export identical. Whitelist time remap for agents (`agent.setTimeRemap(layerId, keys)` over `setVideoTimeRemap` + `setKeyframes`). Fix the stale "previews as Mix" tooltip; keep the live per-pixel warp as the fallback. Inspector video-section UI, agent action, docs.
+- **Depends on:** nothing.
+- **Perf weight:** heavy.
+- **Verification:** gates + `verify:optical-flow` extended (synthetic translation / rotation: flow error < 0.5 px, interpolated mid-frame PSNR vs ground truth, occlusion handling) + a browser bake on a synthetic clip + a local founder-clip run (source frames ~165-180 slowed 5x) with notes.
+
+## B99 - Point tracker ⬜ (browser)
+- **Delivers:** the tracker (supersedes B27-track): track a point (optionally two, for scale / rotation) through a video layer's frames: pyramidal NCC / KLT with subpixel refinement, confidence and lost-track handling, forward / backward; bake to keyframes on a target layer (position with an offset; rotation / scale through `core/tracking/matchMove.ts`) or onto a new controller layer; an Inspector "Track point" UI with an on-canvas track point; replace the disabled "Motion Tracking" menu item; agent action (`agent.trackPoint(layerId, x, y, startFrame, endFrame, targetLayerId?)`); docs.
+- **Depends on:** nothing.
+- **Perf weight:** heavy.
+- **Verification:** gates + `verify:tracker` (synthetic moving textured patch: error < 0.5 px, robust to noise, flags occlusion) + a browser run on a synthetic clip + a local founder-clip run (the muzzle tip over frames 90-270) with notes.
+
+## B100 - Depth from a single frame + depth plane ⬜ (browser)
+- **Delivers:** "Estimate depth" on an image or a video frame with a monocular depth model through transformers.js (e.g. Depth Anything V2 Small, Apache-2.0), baked to a depth-map image asset; a `scene3d` **depth plane** node: a subdivided grid displaced by the depth map and textured by an image asset OR a video layer's current frame (time-synced, honouring its clip timing / time remap), with discontinuity handling (cut or fade stretched triangles) so camera moves give real 2.5D parallax; a 2D "Depth Parallax" warp effect if cheap. UI + agent + docs.
+- **Depends on:** B94, B95.
+- **Perf weight:** heavy.
+- **Verification:** gates + `verify:depth-plane` (grid displacement, discontinuity cut, UV mapping) + `gpu:depth-plane` (under a camera dolly, near pixels move more than far ones) + a local founder-frame depth run with notes.
+
+## B101 - Fracture / shatter render ⬜ (browser)
+- **Delivers:** a shatter modifier (supersedes B23-render) on image / video / precomp / text layers that expands at resolve time into shard stamps of the source, each clipped to its Voronoi polygon (`core/destruction/fracture.ts`, unused today) and moved by `shardExplode` (impact point, force, spin, gravity, start frame), frame-pure; optional card-dance; UI + agent + docs. Then apply the track-end rule above.
+- **Depends on:** B90 (optional).
+- **Perf weight:** medium (cap the shard count).
+- **Verification:** gates + extend `verify:destruction` (shards tile the layer exactly at t=0) + `gpu:shatter` (the assembled frame equals the source pixels; an exploded frame shows gaps).

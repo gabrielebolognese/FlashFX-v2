@@ -35,7 +35,7 @@ Do NOT begin implementation in this turn. Implementation happens only after the 
 When the user later says **go**, build the batch under the standing rules:
 - **Audit first** - check what already exists in the editor for these features and build only the real gaps / fix what's broken; never duplicate. (Delegate the audit to Explore agents when the surface is broad.)
 - Implement deeply and bulletproof; keep frame-purity and the performance principles in the doc.
-- Verify: `npx tsc --noEmit -p tsconfig.app.json` (0) · `npm run lint` (hold the 125-problem baseline) · `npm run build` · `npm test` - and add a `scripts/verify-*.mjs` harness for any new pure logic.
+- Verify: `npx tsc --noEmit -p tsconfig.app.json` (0) · `npm run lint` (hold the 0-error / 19-warning baseline) · `npm run build` · `npm test` - and add a `scripts/verify-*.mjs` harness for any new pure logic.
 - Commit **and** push (trailers per the session's attribution).
 - Then update `docs/AE-FEATURE-BATCHES.md`: flip this batch to `✅` (both the Status table and its section heading), move the `▶ **next**` marker to the following batch, and note anything deferred or split.
 - If, once inside the work, the batch is clearly too large for one solid prompt, split it (e.g. `B19a` / `B19b`), ship the first half bulletproof, and record the split in the doc rather than cutting corners.
@@ -67,7 +67,7 @@ browser_pending: none
 ### Step 2 - build (standing rules, no exceptions)
 
 - **Audit first.** Check what already exists for these features (delegate a broad surface to Explore agents) and build only the genuine gaps / fix what is broken. Never duplicate.
-- Implement deeply and bulletproof. Hold **frame-purity** (every evaluator a pure function of `(state, frame)`; house `mulberry32` for randomness - never `Date`/`Date.now()`/`Math.random()`), the performance principles in the batch doc, and 2.5D-only scope (never build a `⏭️ skip (3D)` batch).
+- Implement deeply and bulletproof. Hold **frame-purity** (every evaluator a pure function of `(state, frame)`; house `mulberry32` for randomness - never `Date`/`Date.now()`/`Math.random()`), the performance principles in the batch doc, and 2.5D-only scope (never build a `⏭️ skip (3D)` batch). **Exception:** the Impact track rows (B90-B101) were authorized by the founder on 2026-12-08 and include a REAL 3D scene layer; build them as specified and follow the "Track rules" at the top of the Impact track section in `docs/AE-FEATURE-BATCHES.md` (agent + docs entry, pixel-proven `gpu:*` harness, footage never committed, track-end rule).
 - **Never use an em dash (U+2014)** anywhere - code, comments, strings, UI, docs. Use a hyphen, colon, comma, or parentheses.
 - Do not add a dependency unless genuinely required; follow existing patterns; do not over-engineer.
 - Any decision you would have asked a human: pick the functional default that fits the batch section + existing code, add a `deviations:` note to this batch's log entry, and continue.
@@ -76,7 +76,7 @@ browser_pending: none
 
 Run and pass, in this order:
 1. `npx tsc --noEmit -p tsconfig.app.json` -> **0 errors**.
-2. `npm run lint` -> do **not** regress the 125-problem baseline (106 errors / 19 warnings).
+2. `npm run lint` -> do **not** regress the baseline (0 errors / 19 warnings as of 2026-12-08).
 3. `npm run build`.
 4. `npm test`. Add a `scripts/verify-*.mjs` harness for any new pure logic and wire it into `package.json` + `scripts/test-all.mjs` so `npm test` covers it.
 

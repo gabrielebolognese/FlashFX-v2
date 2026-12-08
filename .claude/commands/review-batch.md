@@ -15,9 +15,9 @@ Verify, in order. A single failure is a rejection:
 3. **Frame-purity.** No `Date`, `Date.now()`, `new Date()`, or `Math.random()` in any new evaluator; randomness uses the house `mulberry32`.
 4. **No em dash.** The character U+2014 appears nowhere in the diff.
 5. **No secret.** No key committed, nothing new `VITE_`-prefixed that is secret, `.env` not added.
-6. **Gates hold.** tsc is 0; lint did not regress past the 125-problem baseline (106 errors / 19 warnings).
+6. **Gates hold.** tsc is 0; lint did not regress past the baseline (0 errors / 19 warnings as of 2026-12-08).
 7. **Honest status.** Nothing flipped to `✅` that is actually unbuilt; any browser-gated work is listed in `browser_pending:` and not claimed as visually verified.
-8. **Scope.** 2.5D only (no full-3D), and no `⏭️ skip` batch was built.
+8. **Scope.** 2.5D only (no full-3D), and no `⏭️ skip` batch was built. Exception: the Impact track (B90-B101) is founder-authorized to include a real 3D scene layer; for those rows also check the Track rules in `docs/AE-FEATURE-BATCHES.md` (agent actions + `docs/IMPACT-TOOLKIT.md` entry, a `gpu:*` harness that asserts pixels for GPU work, no founder footage or derivatives committed).
 
 Append the verdict to Batch **ID**'s entry in `docs/auto-batch-state.md`:
 - `review: accepted`, or
