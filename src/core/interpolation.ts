@@ -29,7 +29,7 @@ import type {
   LayoutContainerLayer,
   Track,
 } from './types';
-import type { ResolvedMotionBlur, ResolvedShadow, ResolvedBlur, LayerShadow, LayerGlow, LayerBlur, ResolvedGlow, LayerAnimProps } from './types';
+import type { ResolvedMotionBlur, ResolvedShadow, ResolvedBlur, LayerShadow, LayerGlow, LayerBlur, ResolvedGlow, LayerAnimProps, ImageFilters } from './types';
 import type { KeyframeValue } from './keyframeValue';
 import { measureText, getTextLayout, measureAdvance, TEXT_POINT_PADDING } from '../engine/textAtlas';
 import { mapLinesToContent, lineStartX } from './textGlyphLayout';
@@ -46,9 +46,9 @@ import { compareRenderOrder } from './trackPlacement';
 import { resolveMaskVertices, resolveMaskFeathers } from './maskPath';
 import { resolveRefineEdge } from './refineEdge';
 import { resolveEffectStack } from './effects/effectStack';
-import { evalAnimColor, evalAnimNumber, evalEffectParam, mixColorLinear } from './animProps';
+import { evalAnimColor, evalAnimNumber, evalEffectParam, mixColorLinear, resolveAnimFilters } from './animProps';
 import { resolveAdjustmentCoverage } from './effects/adjustmentCoverage';
-import { adjustmentHasWork, resolveAdjustmentFilters } from './effects/adjustmentComposite';
+import { adjustmentHasWork, isIdentityFilters, resolveAdjustmentFilters } from './effects/adjustmentComposite';
 import { resolveShapeGlass } from './effects/glass';
 import { evaluateMotionPathAtFrame } from './motionPath';
 import { computeInstanceTransforms, selectClonerRenderPath, buildDataBoundSources, pickSourceSlot, settledFrame, relativeSourceTransform, isIdentityRelative } from '../cloner';
@@ -1021,6 +1021,14 @@ function precompEffectsField(layer: PrecompLayer, frame: number): { effects?: Re
   return effects.length ? { effects } : {};
 }
 
+// B91: a video layer's effect stack (B50 keyed params) + basic filters (B91 keyed overrides) at this frame.
+// Empty ({}) when it has neither, so footage without effects resolves exactly as before.
+function videoEffectsField(layer: VideoLayer, frame: number): { effects?: ResolvedEffect[]; filters?: ImageFilters } {
+  const effects = resolveEffectStack(layer.effects, layer.effectsEnabled !== false, effectParamEvaluator(layer.animProps, frame));
+  const filters = resolveAnimFilters(resolveAdjustmentFilters(layer.filters), layer.animProps, frame);
+  return { ...(effects.length ? { effects } : {}), ...(isIdentityFilters(filters) ? {} : { filters }) };
+}
+
 function resolveImageLayer(layer: ImageLayer, frame: number): ResolvedImage {
   // Ordered stack, honoring the per-effect enable AND the layer master switch (B11a). B50: a param
   // with a keyed animProps.effectParams track is evaluated at this frame; the rest are copied through.
@@ -1029,7 +1037,8 @@ function resolveImageLayer(layer: ImageLayer, frame: number): ResolvedImage {
     assetId: layer.image.assetId,
     sourceWidth: layer.image.sourceWidth,
     sourceHeight: layer.image.sourceHeight,
-    filters: layer.filters,
+    // B91: keyed filter overrides (animProps.filter*) evaluated at this frame; unkeyed = layer.filters itself.
+    filters: resolveAnimFilters(layer.filters, layer.animProps, frame),
     colorCorrection: layer.colorCorrection,
     effects,
   };
@@ -1266,8 +1275,9 @@ function computeBlur(
     type: blur.type,
     radius,
     angle: evalAnimNumber(anim?.blurAngle, blur.angle, frame),
-    centerX: blur.centerX,
-    centerY: blur.centerY,
+    // B91: keyframable radial / spin centre.
+    centerX: evalAnimNumber(anim?.blurCenterX, blur.centerX, frame),
+    centerY: evalAnimNumber(anim?.blurCenterY, blur.centerY, frame),
     strength,
     passes: blur.passes,
   };
@@ -1687,6 +1697,8 @@ export function resolveFrame(composition: Composition, frame: number, ctx?: Reso
       } else if (layer.type === 'video') {
         const resolvedVideo = resolveVideoLayer(layer, frame, settings.frameRate);
         if (resolvedVideo) {
+          // B91: the footage's own effect stack + basic filters (absent fields = the untouched video path).
+          Object.assign(resolvedVideo, videoEffectsField(layer, frame));
           const vMasks = resolveMasks(layer.masks, frame);
           const vRefine = resolveRefineEdge(layer.refineEdge, vMasks.length);
           // B90: under add / screen / multiply both frame-mix frames are blended onto the scene, so the
@@ -2106,7 +2118,7 @@ export function resolveFrame(composition: Composition, frame: number, ctx?: Reso
         // beneath. The coverage (which content layers below it affects, and whether it's a no-op) is
         // filled in by the post-pass below, once the final render order (incl. cloner expansion) is known.
         const adjEffects = resolveEffectStack(layer.effects, layer.effectsEnabled !== false, effectParamEvaluator(layer.animProps, frame));
-        const adjFilters = resolveAdjustmentFilters(layer.filters);
+        const adjFilters = resolveAnimFilters(resolveAdjustmentFilters(layer.filters), layer.animProps, frame);
         resolvedLayers.push({
           id: layer.id,
           visible: true,

@@ -15,7 +15,7 @@
 import type { ResolvedBlur } from '../types';
 
 export const BLURFX_UNIFORM_FLOATS = 12;
-export const BLURFX_MODE: Record<ResolvedBlur['type'], number> = { gaussian: 0, directional: 1, radial: 2, kawase: 3 };
+export const BLURFX_MODE: Record<ResolvedBlur['type'], number> = { gaussian: 0, directional: 1, radial: 2, kawase: 3, spin: 4 };
 export const BLURFX_MAX_KAWASE_PASSES = 8;
 
 /**

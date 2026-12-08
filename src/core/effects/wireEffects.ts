@@ -40,6 +40,7 @@ const WIRE: Record<string, WireSpec> = {
   motionBlur:      { target: 'blur', type: 'directional' },
   radialBlur:      { target: 'blur', type: 'radial' },
   zoomBlur:        { target: 'blur', type: 'radial' },
+  spinBlur:        { target: 'blur', type: 'spin' }, // B91: strength = the total arc in degrees
   // ── Glow → LayerGlow (intensity = slider × intensityScale) ──
   glow:      { target: 'glow', mode: 'image', radius: 15, threshold: 0.5,  intensityScale: 2.0, color: [1, 1, 1, 1] },
   bloom:     { target: 'glow', mode: 'image', radius: 22, threshold: 0.7,  intensityScale: 2.5, color: [1, 1, 1, 1] },

@@ -18,15 +18,15 @@ const fx = (type: number, ...params: number[]): LayerEffect => ({ type, enabled:
 export const STYLIZE_PRESETS: StylizePreset[] = [
   {
     name: 'cinematic', label: 'Cinematic',
-    effects: [fx(EFFECT_TYPE.chromaticAberration, 0.25), fx(EFFECT_TYPE.filmGrain, 0.15)],
+    effects: [fx(EFFECT_TYPE.chromaticAberration, 0.25), fx(EFFECT_TYPE.filmGrain, 0.15, 0, 0)],
   },
   {
     name: 'film', label: 'Film',
-    effects: [fx(EFFECT_TYPE.filmGrain, 0.35), fx(EFFECT_TYPE.chromaticAberration, 0.12), fx(EFFECT_TYPE.posterize, 16)],
+    effects: [fx(EFFECT_TYPE.filmGrain, 0.35, 0, 0), fx(EFFECT_TYPE.chromaticAberration, 0.12), fx(EFFECT_TYPE.posterize, 16)],
   },
   {
     name: 'vhs', label: 'VHS',
-    effects: [fx(EFFECT_TYPE.vhs, 0.5), fx(EFFECT_TYPE.scanlines, 0.4), fx(EFFECT_TYPE.chromaticAberration, 0.3), fx(EFFECT_TYPE.filmGrain, 0.2)],
+    effects: [fx(EFFECT_TYPE.vhs, 0.5), fx(EFFECT_TYPE.scanlines, 0.4), fx(EFFECT_TYPE.chromaticAberration, 0.3), fx(EFFECT_TYPE.filmGrain, 0.2, 0, 0)],
   },
   {
     name: 'crt', label: 'CRT',
@@ -42,7 +42,7 @@ export const STYLIZE_PRESETS: StylizePreset[] = [
   },
   {
     name: 'dream', label: 'Dream',
-    effects: [fx(EFFECT_TYPE.chromaticAberration, 0.4), fx(EFFECT_TYPE.filmGrain, 0.1)],
+    effects: [fx(EFFECT_TYPE.chromaticAberration, 0.4), fx(EFFECT_TYPE.filmGrain, 0.1, 0, 0)],
   },
   {
     name: 'lens', label: 'Lens',

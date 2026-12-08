@@ -116,6 +116,15 @@ export interface LayerAnimProps {
   blurRadius?: AnimatableProperty;
   blurStrength?: AnimatableProperty;
   blurAngle?: AnimatableProperty;
+  /** B91: keyframable radial / spin blur centre (comp UV 0..1). */
+  blurCenterX?: AnimatableProperty;
+  blurCenterY?: AnimatableProperty;
+  /** B91: keyframable basic filters (image / video / adjustment layers): flash frames, exposure punches. */
+  filterBrightness?: AnimatableProperty;
+  filterContrast?: AnimatableProperty;
+  filterSaturation?: AnimatableProperty;
+  filterExposure?: AnimatableProperty;
+  filterGamma?: AnimatableProperty;
   /** Effect-stack params keyed `${effectType}_${paramIndex}` (the same type id / index setLayerEffectParam takes). */
   effectParams?: Record<string, AnimatableProperty>;
 }
@@ -580,7 +589,9 @@ export interface LayerGlow {
   glintAngle?: number;
 }
 
-export type BlurType = 'gaussian' | 'directional' | 'radial' | 'kawase';
+// 'spin' (B91): a rotational blur around centerX / centerY (strength = the total arc in degrees);
+// 'radial' is the zoom blur (samples along the line to the centre).
+export type BlurType = 'gaussian' | 'directional' | 'radial' | 'kawase' | 'spin';
 
 export interface LayerBlur {
   enabled: boolean;
@@ -964,6 +975,12 @@ export interface VideoLayer {
   trackMatte?: TrackMatteMode;
   /** Refine Edge (B10e): colour-aware refinement of the masks' matte edge. */
   refineEdge?: RefineEdge;
+  /** B91: the effect stack directly on the footage (grade, sharpen, key, warp; core/effects/effectRegistry).
+   *  Absent / empty = the untouched video path. */
+  effects?: LayerEffect[];
+  /** B91: basic filters (brightness / contrast / saturation / exposure / gamma). Partial: the Filters panel
+   *  sets one key at a time; absent keys are identity. */
+  filters?: Partial<ImageFilters>;
   video: {
     assetId: string;
     sourceWidth: number;
@@ -2111,6 +2128,10 @@ export interface ResolvedVideo {
   /** Retime interpolation for the frame pair: 'mix' (cross-dissolve) or 'flow' (optical-flow warp,
    *  B6b). Present only when frame-blending between two frames. */
   interp?: RetimeInterp;
+  /** B91: the footage's effect stack + basic filters for this frame. Absent when the layer has none (the
+   *  renderer then draws the frame untouched, exactly as before). */
+  effects?: ResolvedEffect[];
+  filters?: ImageFilters;
 }
 
 // A resolved image effect: the frozen numeric type + its static params, ready

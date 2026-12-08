@@ -5,7 +5,8 @@ import { buildMaskReveal, type MaskRevealKind } from '../core/maskReveal';
 import { insertPointOnSegment, applyVertexType } from '../core/pathVertexOps';
 import { pathMaskFromComp } from '../core/maskPath';
 import type { TrackMatteMode } from '../core/trackMatte';
-import type { LayerEffect, RefineEdge, ImageLayer, AdjustmentLayer, PrecompLayer, TextSpanStyle, BlendMode } from '../core/types';
+import type { LayerEffect, RefineEdge, ImageLayer, AdjustmentLayer, PrecompLayer, VideoLayer, TextSpanStyle, BlendMode } from '../core/types';
+import { getEffectDefByType } from '../core/effects/effectRegistry';
 import { BLEND_MODES, BLENDABLE_LAYER_TYPES } from '../core/effects/blendModes';
 import { setBaseSpanStyle, styleTextRange as styleSpansRange, clearTextStyles as clearSpanStyles, wordRanges, type RunStylePatch } from '../core/textRuns';
 import { clampRefineEdge } from '../core/refineEdge';
@@ -671,9 +672,9 @@ interface EditorState {
   /** Enable 3D on every selected layer that supports it (skips camera/group/audio and already-3D
    *  layers), as ONE undo step - so a whole scene can be prepped for a camera in a single click. */
   convertSelectionTo3D: () => void;
-  // Effect-stack actions for image AND adjustment layers (see core/effects/effectRegistry). `type`
-  // is the frozen numeric effect id; upsert sets one param (creating the effect if absent), remove
-  // deletes the whole effect.
+  // Effect-stack actions for image, video (B91), adjustment and precomp layers (see core/effects/effectRegistry).
+  // `type` is the frozen numeric effect id; upsert sets one param (creating the effect if absent, its other
+  // params from `defaults` or else the registry defaults), remove deletes the whole effect.
   setLayerEffectParam: (layerId: string, type: number, paramIndex: number, value: number, defaults?: number[]) => void;
   removeLayerEffect: (layerId: string, type: number) => void;
   // Manage Effects: reorder (stack render order) and enable/disable one effect.
@@ -4290,8 +4291,11 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       if (!hasEffectStack(layer)) return layer;
       const effects = layer.effects ? layer.effects.slice() : [];
       const idx = effects.findIndex((e) => e.type === type);
-      const params = idx >= 0 ? effects[idx].params.slice() : defaults.slice();
-      while (params.length <= paramIndex) params.push(0);
+      // B91: a new effect without `defaults` (and any missing param) takes the registry defaults, not 0
+      // (a 0 gamma / radius / scale made several effects collapse when an agent set only one param).
+      const reg = getEffectDefByType(type)?.defaults ?? [];
+      const params = idx >= 0 ? effects[idx].params.slice() : (defaults.length ? defaults.slice() : reg.slice());
+      while (params.length <= paramIndex) params.push(reg[params.length] ?? 0);
       params[paramIndex] = value;
       if (idx >= 0) {
         effects[idx] = { ...effects[idx], params };
@@ -7815,8 +7819,8 @@ function deepGet(obj: unknown, path: string): unknown {
 // Layers with an editable effect stack: image layers, adjustment layers (whose stack applies to
 // everything below them - B11b-gpu) and precomp layers (B57: the stack runs on the precomp texture,
 // which is how text / shape layers get effects).
-function hasEffectStack(l: Layer): l is ImageLayer | AdjustmentLayer | PrecompLayer {
-  return l.type === 'image' || l.type === 'adjustment' || l.type === 'precomp';
+function hasEffectStack(l: Layer): l is ImageLayer | AdjustmentLayer | PrecompLayer | VideoLayer {
+  return l.type === 'image' || l.type === 'adjustment' || l.type === 'precomp' || l.type === 'video';
 }
 
 function cloneWith(container: unknown, key: string, value: unknown): unknown {

@@ -55,3 +55,81 @@ variants. Normal layers keep the original pipelines: frames without a blended la
 before and compile nothing new. Proven by `npm run verify:blend-modes` (twin == W3C) and
 `npm run gpu:blend` (62 headless WebGPU checks: every mode x layer class == the twin, the multipass path,
 Normal byte-identical to the pre-batch renderer, the Inspector + agent action).
+
+## Finishing effects: video effect stack, shockwave, halation, upscale, spin blur, grain v2, split tone (B91)
+
+**What.** The finishing tools for footage and CG:
+- **Effects on video.** A video layer takes the effect stack and the basic filters directly (grade, sharpen,
+  key, warp the footage), no precomp wrap. Footage without effects draws exactly as before.
+- **Shockwave** (effect 316): an expanding ring that pushes the image outward (negative amplitude pulls it in),
+  splits R / B along the push and can brighten its leading edge. Smooth by construction: the ring profile
+  `(1 - x^2)^2` has zero slope at both edges, so it never hard-cuts.
+- **Halation** (317): highlights above a threshold bleed a tinted glow (default red-orange #FF4A1A) over a
+  radius, added on top: the film halo around bright edges.
+- **Upscale** (318): for low-res footage scaled up (480p shown at 1080p): the bilinear sample is replaced by a
+  4x4 Catmull-Rom (or Lanczos-2) reconstruction of contrast-adaptive-sharpened texels, filtered premultiplied
+  (no fringes at transparent edges).
+- **Custom split tone** (166): a luminance-preserving gradient map through any shadow and highlight colour
+  (e.g. navy #14171F shadows, amber #FFB800 highlights), mixed with the original by amount.
+- **Film grain v2** (155): + grain size (px; 0 = the original fine grain) and colour (0 = mono). Old
+  one-param grain renders unchanged.
+- **Spin blur**: a layer Blur type that averages along an arc around the blur centre (rotational), next to
+  Radial (the zoom blur). The blur centre (radial and spin) is keyframable.
+- **Keyframable basic filters**: brightness / contrast / saturation / exposure / gamma on image, video and
+  adjustment layers (flash frames, exposure punches).
+
+**Where.** Select a video / image / adjustment layer > Inspector > **Filters**: Distortion > Shockwave,
+Glow & Lighting > Halation, Sharpen > Upscale (Bicubic + Sharpen), Color Stylization > Split Tone (custom
+colours), Noise > Film Grain, Blur > Spin Blur. The slider sets the first param; **Applied Effects > sliders
+icon** edits every param (colour pickers for the split-tone colours and the halation tint). Effects tab >
+Blur > **Spin** (Arc, Center X / Y). Keyframes: the timeline / `editor.setKeyframes`.
+
+**Agent.**
+- `agent.shockwave { layerId, options: { startFrame, durationFrames, centre?, radius?, width?, amplitude?,
+  chroma?, lift?, ease?, fade? } }`, one undo step. Lengths and the centre in comp px (on an image / video /
+  precomp layer the centre is converted to the layer at startFrame). The radius is keyed from `-width` (the
+  ring hidden inside the centre: no pop) to `radius` on `ease` (default `cubicOut`); amplitude and lift fade to
+  0 by the end unless `fade: false`. Returns `{ layerId, effectType: 316, params, keyPaths, box, endFrame }`.
+  Best on an adjustment layer above the shot (`editor.addAdjustmentLayer`): it warps everything below.
+- Any effect: `editor.setLayerEffectParam { layerId, type, paramIndex, value }` (a new effect's other params
+  now come from the registry defaults, not 0), `editor.setLayerEffects`, `agent.applyLayerEffects` (video goes
+  direct, `wrapped: false`). Keyframe a param: `editor.setKeyframes` path `effect.<type>.<paramIndex>`.
+- Filters: `editor.updateLayerProperty` `filters.exposure` etc. (static), `editor.setKeyframes` path
+  `filters.exposure` / `filters.brightness` / `filters.contrast` / `filters.saturation` / `filters.gamma`.
+- Spin blur: `editor.updateLayerProperty` `blur` with `type: "spin"`, `strength` = arc degrees, `centerX` /
+  `centerY` in comp UV; key the centre with `blur.centerX` / `blur.centerY`.
+- Feature id `effects.impact-finishing`. Recipe `shockwave-hit` (`mcp/recipes/shockwave-hit.json`): an
+  adjustment layer with a shockwave from the hit point + an exposure punch.
+
+**Params** (registry `src/core/effects/effectRegistry.ts`; CPU twins `src/core/effects/impactEffects.ts`):
+
+| effect | id | params |
+|---|---|---|
+| shockwave | 316 | amplitude (layer heights, e.g. 0.03), centreX, centreY (layer texture UV 0..1), radius, width (ring half-thickness; layer heights), chroma (0 none), lift (0..1) |
+| halation | 317 | amount (0..3), threshold (luma 0..0.99), radius (display px), tint R, G, B (0..1) |
+| upscale | 318 | sharpen (0..1), kernel (0 Catmull-Rom, 1 Lanczos-2) |
+| splitToneCustom | 166 | amount (0..1), shadow R, G, B, highlight R, G, B (0..1) |
+| filmGrain | 155 | amount, size (px, 0 = original fine grain), colour (0..1) |
+
+On an adjustment layer the "layer" is the comp: centre in comp UV, lengths in comp heights.
+
+**Limits.**
+- An effect slot holds 7 floats, so two knobs from the brief are not separate params: the shockwave's edge
+  softness is built into its profile (the ring width sets how soft), and the split tone has no separate
+  balance: the crossover sits between the two colours' own lumas (at least 0.2 wide), so pick a darker /
+  lighter colour to move it. A pixel at the shadow colour's luma becomes exactly that colour.
+- Shockwave, halation and upscale re-read the layer texture, so they replace the result of a spatial effect
+  earlier in the same stack (as RGB split / glitch already do); warps always run first, colour effects last.
+  Halation and lift only light pixels the layer covers (an image's transparent area stays transparent).
+- The centre / radius are in the layer's texture space: on a video with a container rotation (some phone
+  files) the axes follow the coded frame. Upright footage (and the preview proxy) is unaffected.
+- Spin blur samples 65 points along the arc: very wide arcs far from the centre can show steps.
+
+**How it renders.** New `case`s in the image / video / adjustment shader's spatial and colour stages (WGSL
+next to the CPU twins in `impactEffects.ts`) and an `fs_spin` entry in the layer Blur shader; the video
+uniform packer now writes the clip's filters + effect slots when it has them. Proven by
+`npm run verify:impact-effects` (25 checks: the twins' maths, registry, keyed filters, resolve + persistence)
+and `npm run gpu:impact-effects` (34 headless WebGPU checks: every effect == its twin within 1/255, on images,
+video and adjustment layers; video without effects, existing effects, gaussian / radial blur and adjustment
+layers byte-identical to the pre-batch renderer; spin vs radial blur behaviour; the Filters tab on a video and
+`agent.shockwave`).

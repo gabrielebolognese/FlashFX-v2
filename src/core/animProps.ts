@@ -29,6 +29,8 @@ interface AnimPropDef {
   layerTypes: readonly string[];
 }
 
+// B91: the layer types that carry basic filters (brightness / contrast / saturation / exposure / gamma).
+const FILTER_LAYERS = ['image', 'video', 'adjustment'] as const;
 const FX_LAYERS = ['shape', 'text', 'image', 'video', 'adjustment', 'particle', 'animationItem', 'generativePattern', 'lottieIcon', 'fieldSampled', 'precomp'] as const;
 
 export const ANIM_PROP_DEFS: readonly AnimPropDef[] = [
@@ -48,6 +50,14 @@ export const ANIM_PROP_DEFS: readonly AnimPropDef[] = [
   { key: 'blurRadius', kind: 'number', name: 'Blur Radius', aliases: ['blur.radius', 'blurRadius'], layerTypes: FX_LAYERS },
   { key: 'blurStrength', kind: 'number', name: 'Blur Strength', aliases: ['blur.strength', 'blurStrength'], layerTypes: FX_LAYERS },
   { key: 'blurAngle', kind: 'number', name: 'Blur Angle', aliases: ['blur.angle', 'blurAngle'], layerTypes: FX_LAYERS },
+  // B91: the radial / spin blur centre and the basic filters of image / video / adjustment layers.
+  { key: 'blurCenterX', kind: 'number', name: 'Blur Center X', aliases: ['blur.centerX', 'blurCenterX'], layerTypes: FX_LAYERS },
+  { key: 'blurCenterY', kind: 'number', name: 'Blur Center Y', aliases: ['blur.centerY', 'blurCenterY'], layerTypes: FX_LAYERS },
+  { key: 'filterBrightness', kind: 'number', name: 'Brightness', aliases: ['filters.brightness', 'filterBrightness'], layerTypes: FILTER_LAYERS },
+  { key: 'filterContrast', kind: 'number', name: 'Contrast', aliases: ['filters.contrast', 'filterContrast'], layerTypes: FILTER_LAYERS },
+  { key: 'filterSaturation', kind: 'number', name: 'Saturation', aliases: ['filters.saturation', 'filterSaturation'], layerTypes: FILTER_LAYERS },
+  { key: 'filterExposure', kind: 'number', name: 'Exposure', aliases: ['filters.exposure', 'filterExposure'], layerTypes: FILTER_LAYERS },
+  { key: 'filterGamma', kind: 'number', name: 'Gamma', aliases: ['filters.gamma', 'filterGamma'], layerTypes: FILTER_LAYERS },
 ];
 
 const DEF_BY_KEY = new Map<string, AnimPropDef>(ANIM_PROP_DEFS.map((d) => [d.key, d]));
@@ -211,6 +221,22 @@ export function hasAnimProps(anim: LayerAnimProps | undefined): boolean {
   for (const d of ANIM_PROP_DEFS) if ((anim[d.key]?.keyframes.length ?? 0) > 0) return true;
   if (anim.effectParams) for (const k in anim.effectParams) if (anim.effectParams[k].keyframes.length > 0) return true;
   return false;
+}
+
+/** B91: basic filters at a frame - each keyed filter override replaces its static value; returns `base`
+ *  itself (same object) when no filter is keyed, so unkeyed layers resolve exactly as before. */
+export function resolveAnimFilters<F extends { brightness: number; contrast: number; saturation: number; exposure: number; gamma: number }>(base: F, anim: LayerAnimProps | undefined, frame: number): F {
+  if (!anim) return base;
+  const keyed = (p: AnimatableProperty | undefined) => (p?.keyframes.length ?? 0) > 0;
+  if (!keyed(anim.filterBrightness) && !keyed(anim.filterContrast) && !keyed(anim.filterSaturation) && !keyed(anim.filterExposure) && !keyed(anim.filterGamma)) return base;
+  return {
+    ...base,
+    brightness: evalAnimNumber(anim.filterBrightness, base.brightness, frame),
+    contrast: evalAnimNumber(anim.filterContrast, base.contrast, frame),
+    saturation: evalAnimNumber(anim.filterSaturation, base.saturation, frame),
+    exposure: evalAnimNumber(anim.filterExposure, base.exposure, frame),
+    gamma: evalAnimNumber(anim.filterGamma, base.gamma, frame),
+  };
 }
 
 /** Effect-stack param at a frame: the keyed override for (type, paramIndex) or the static param. */

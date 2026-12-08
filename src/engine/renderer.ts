@@ -1,4 +1,5 @@
 import { LIQUID_DRIP_WGSL } from '../core/effects/liquidDrip';
+import { IMPACT_EFFECTS_WGSL, SPIN_BLUR_WGSL } from '../core/effects/impactEffects';
 import type { RenderFrame, ResolvedLayer, ResolvedMask, ResolvedFill, ResolvedPattern, ResolvedEffect, ResolvedVideo, ResolvedBlur, Background } from '../core/types';
 import { MAX_PRECOMP_DEPTH } from '../core/precomp';
 // 2.5D (M2): per-3D-layer MVP + painter's depth sort. cardMVP/cameraSpaceDepth are pure and
@@ -1500,6 +1501,8 @@ fn kuwahara(uv: vec2f, rad: vec2f) -> vec3f {
   return bestMean;
 }
 
+${IMPACT_EFFECTS_WGSL}
+
 // Per-pixel color effect stack (class A). type ids match effectRegistry.EFFECT_TYPE,
 // interpolated below so registry and shader can't drift. Unknown types are no-ops.
 // uv (0..1 across the image) and time (frame number) drive procedural/noise
@@ -1731,7 +1734,12 @@ fn applyColorEffect(color: vec4f, a: vec4f, b: vec4f, uv: vec2f, time: f32) -> v
       c = c + vec3f((hash21(uv * 800.0 + time) - 0.5) * p0);
     }
     case ${EFFECT_TYPE.filmGrain}: {
-      c = c + vec3f((hash21(uv * 1000.0 + time * 1.7) - 0.5) * p0 * 0.6);
+      // B91 grain v2: [amount, size, colour]; size 0 + colour 0 (every old 1-param grain) = the original line.
+      if (a.z <= 0.0 && a.w <= 0.0) {
+        c = c + vec3f((hash21(uv * 1000.0 + time * 1.7) - 0.5) * p0 * 0.6);
+      } else {
+        c = c + impactGrain(uv, time, a);
+      }
     }
     case ${EFFECT_TYPE.gaussianNoise}: {
       let n = (hash21(uv * 700.0 + time) + hash21(uv * 700.0 + time + 13.0) + hash21(uv * 700.0 + time + 27.0)) / 3.0 - 0.5;
@@ -1770,6 +1778,10 @@ fn applyColorEffect(color: vec4f, a: vec4f, b: vec4f, uv: vec2f, time: f32) -> v
       let vDist = length((uv - vec2f(0.5)) * 2.0); // 0 centre .. ~1.414 corner
       let vFactor = 1.0 - smoothstep(vRadius - vSoft, vRadius, vDist);
       c = c * mix(1.0, vFactor, vAmount);
+    }
+    // B91 custom-colour split tone (luminance-preserving gradient map through two colours).
+    case ${EFFECT_TYPE.splitToneCustom}: {
+      c = impactSplitTone(c, a, b);
     }
     // HSL secondary: hue/sat/lightness adjust, optionally gated to a hue range (rangeWidth<1). Mirrors
     // core/effects/hsl.ts (verify:hsl). params [hueShiftDeg, satScale, lightAdd, rangeCenter, rangeWidth].
@@ -2347,6 +2359,22 @@ fn applySpatialEffect(color: vec4f, a: vec4f, b: vec4f, uv: vec2f, texel: vec2f,
       c = dr.rgb;
       alpha = dr.a;
     }
+    // B91 impact finishing (core/effects/impactEffects.ts holds the CPU twins + this WGSL).
+    case ${EFFECT_TYPE.shockwave}: {
+      let sw = impactShockwave(vec4f(c, alpha), uv, texel, a, b);
+      c = sw.rgb;
+      alpha = sw.a;
+    }
+    case ${EFFECT_TYPE.halation}: {
+      let ha = impactHalation(vec4f(c, alpha), uv, texel, a, b);
+      c = ha.rgb;
+      alpha = ha.a;
+    }
+    case ${EFFECT_TYPE.upscale}: {
+      let up = impactUpscale(uv, a);
+      c = up.rgb;
+      alpha = up.a;
+    }
 
     default: {}
   }
@@ -2437,7 +2465,7 @@ ${adjust ? ADJUST_FS_PROLOGUE : ''}  let aspect = max(u.quadSize.x, 1.0) / max(u
   // Lift/Gamma/Gain color correction
   color = vec4f(applyLiftGammaGain(color.rgb), color.a);
 
-  // Effect stack (class A per-pixel color). Bounded by effectCount (0 for video).
+  // Effect stack (class A per-pixel color). Bounded by effectCount (0 for a video without effects).
   // Uses in.uv (the true fragment UV) so procedural fills/patterns stay put while
   // the warp stack above only affected the sampling coordinate.
   for (var ei = 0; ei < ec; ei = ei + 1) {
@@ -3076,7 +3104,7 @@ fn fs_kawase(in: VO) -> @location(0) vec4f {
   let br = textureSampleLevel(tex, samp, uv + vec2f( offset.x,  offset.y), 0.0);
   return (tl + tr + bl + br) * 0.25;
 }
-`;
+${SPIN_BLUR_WGSL}`;
 
 // Final copy of the composited scene texture to the swapchain. Both store
 // premultiplied alpha, so the sample is written through unchanged.
@@ -3246,6 +3274,7 @@ interface GPUState {
   blurFxDirPipeline: GPURenderPipeline;
   blurFxRadialPipeline: GPURenderPipeline;
   blurFxKawasePipeline: GPURenderPipeline;
+  blurFxSpinPipeline: GPURenderPipeline;
   blurFxUniformBuffer: GPUBuffer;
   blurFxBindGroupLayout: GPUBindGroupLayout;
   blurFxTex: GPUTexture | null;
@@ -3843,6 +3872,13 @@ export class WebGPURenderer {
       fragment: { module: blurFxShaderModule, entryPoint: 'fs_kawase', targets: [{ format }] },
       primitive: { topology: 'triangle-list' },
     });
+    // B91 spin (rotational) blur around the blur centre.
+    const blurFxSpinPipeline = device.createRenderPipeline({
+      layout: blurFxPipelineLayout,
+      vertex: { module: blurFxShaderModule, entryPoint: 'vs' },
+      fragment: { module: blurFxShaderModule, entryPoint: 'fs_spin', targets: [{ format }] },
+      primitive: { topology: 'triangle-list' },
+    });
 
     // Final blit of the composited scene texture to the swapchain.
     const blitShaderModule = device.createShaderModule({ code: BLIT_SHADER });
@@ -3964,7 +4000,7 @@ export class WebGPURenderer {
       glowExtractPipeline, glowHPipeline, glowVPipeline, glowUniformBuffer, glowBindGroupLayout,
       glowExtractTex: null, glowExtractTexView: null, glowBlurTex: null, glowBlurTexView: null,
       glowBindGroupLayer: null, glowBindGroupExtract: null, glowBindGroupBlur: null,
-      blurFxHPipeline, blurFxVPipeline, blurFxDirPipeline, blurFxRadialPipeline, blurFxKawasePipeline,
+      blurFxHPipeline, blurFxVPipeline, blurFxDirPipeline, blurFxRadialPipeline, blurFxKawasePipeline, blurFxSpinPipeline,
       blurFxUniformBuffer, blurFxBindGroupLayout,
       blurFxTex: null, blurFxTexView: null, blurFxBindGroupLayer: null, blurFxBindGroupTex: null,
     };
@@ -4702,10 +4738,22 @@ export class WebGPURenderer {
         data[7] = t.anchorY;
         data[8] = t.rotation * (Math.PI / 180);
         data[9] = t.opacity;
-        // filters zeroed for video, EXCEPT gamma: the shader computes
-        // 1/max(gamma,0.01), so a zeroed gamma slot yields pow(color, 100) →
-        // near-black. Write the identity (1) to keep video color untouched.
+        // Filters are identity for video unless the layer has some (B91), EXCEPT gamma: the shader computes
+        // 1/max(gamma,0.01), so a zeroed gamma slot yields pow(color, 100) -> near-black. Write the
+        // identity (1) to keep video color untouched.
         data[14] = 1;
+        if (video.filters) {
+          data[10] = video.filters.brightness;
+          data[11] = video.filters.contrast;
+          data[12] = video.filters.saturation;
+          data[13] = video.filters.exposure;
+          data[14] = video.filters.gamma;
+        }
+        // B91: the footage's own effect stack (warp / spatial / colour slots), absent = effectCount 0 as before.
+        if (video.effects && video.effects.length > 0) {
+          this.writeEffectSlots(data, video.effects);
+          data[IMAGE_EFFECTTIME_FLOAT] = frame.frameNumber;
+        }
         this.writeMaskUniforms(data, 15, 28, vidLayer.masks);
         writeRefineEdge(data, vidLayer);
         writeCard3D(data, IMAGE_MVP_FLAG, IMAGE_MVP_BASE, vidLayer, frame.camera);
@@ -5475,8 +5523,8 @@ export class WebGPURenderer {
         if (bfx.type === 'gaussian') {
           pass(gpu.blurFxHPipeline, fromLayer, main, blurFxView);
           pass(gpu.blurFxVPipeline, fromBlur, main, layerView);
-        } else if (bfx.type === 'directional' || bfx.type === 'radial') {
-          pass(bfx.type === 'directional' ? gpu.blurFxDirPipeline : gpu.blurFxRadialPipeline, fromLayer, main, blurFxView);
+        } else if (bfx.type === 'directional' || bfx.type === 'radial' || bfx.type === 'spin') {
+          pass(bfx.type === 'directional' ? gpu.blurFxDirPipeline : bfx.type === 'spin' ? gpu.blurFxSpinPipeline : gpu.blurFxRadialPipeline, fromLayer, main, blurFxView);
           copyBack();
         } else if (bfx.type === 'kawase') {
           const slots = plan.kawase[k];

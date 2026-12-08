@@ -652,6 +652,8 @@ function validateLayer(raw: unknown): Layer | null {
         type: 'video',
         ...(typeof r.lockAspect === 'boolean' ? { lockAspect: r.lockAspect } : {}),
         ...refineEdgeField(r.refineEdge),
+        // B91: the footage's basic filters (its effect stack rides in baseFields.effects).
+        ...(isObject(r.filters) ? { filters: resolveAdjustmentFilters(r.filters) } : {}),
         video: {
           assetId: v.assetId as string,
           sourceWidth: typeof v.sourceWidth === 'number' ? v.sourceWidth : 1920,

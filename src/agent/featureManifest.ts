@@ -64,6 +64,7 @@ export type AgentHelperMethod =
   | 'pixelSparkle'
   | 'applyLayerEffects'
   | 'liquidDrip'
+  | 'shockwave'
   | 'setClonerSources'
   | 'setClonerData'
   | 'setTextCounter'
@@ -173,7 +174,8 @@ const LAYER_FX = ['shadow', 'glow', 'blur'] as const;
 const CURSOR_ICONS = ['arrow', 'hand', 'ibeam', 'pen', 'crosshair', 'rotate', 'directSelect', 'resize'] as const;
 /** Friendly paths of the animated overrides (core/animProps.ts ANIM_PROP_DEFS: kept in sync by verify:anim-props). */
 export const ANIM_COLOR_PATHS = ['shape.fillColor', 'shape.strokeColor', 'text.color', 'text.strokeColor', 'glow.color', 'shadow.color'] as const;
-export const ANIM_FX_PATHS = ['glow.intensity', 'glow.radius', 'glow.threshold', 'shadow.blurRadius', 'shadow.lightDistance', 'shadow.lightAngle', 'shadow.shadowScale', 'blur.radius', 'blur.strength', 'blur.angle'] as const;
+// B91: + the radial / spin blur centre (comp UV) and the basic filters of image / video / adjustment layers.
+export const ANIM_FX_PATHS = ['glow.intensity', 'glow.radius', 'glow.threshold', 'shadow.blurRadius', 'shadow.lightDistance', 'shadow.lightAngle', 'shadow.shadowScale', 'blur.radius', 'blur.strength', 'blur.angle', 'blur.centerX', 'blur.centerY', 'filters.brightness', 'filters.contrast', 'filters.saturation', 'filters.exposure', 'filters.gamma'] as const;
 
 const KF_TARGETS: AgentParam = {
   name: 'targets',
@@ -596,14 +598,14 @@ export const AGENT_ACTIONS: readonly AgentActionSpec[] = [
     description: 'Turn on the layer drop shadow, glow or blur (tune via updateLayerProperty on "shadow" / "glow" / "blur").',
     params: [LAYER_ID, { name: 'kind', type: 'string', values: LAYER_FX }] },
   { id: 'editor.setLayerEffectParam', store: 'editor', method: 'setLayerEffectParam', undoable: true,
-    description: 'Set one parameter of an effect-stack effect (adds the effect if missing). Effect type ids/param indices: src/core/effects.',
+    description: 'Set one parameter of an effect-stack effect on an image / video / adjustment / precomp layer (adds the effect if missing; its other params come from `defaults` or else the registry defaults). Effect type ids / param indices: src/core/effects/effectRegistry.ts (B91: splitToneCustom 166, shockwave 316, halation 317, upscale 318, filmGrain 155 [amount, size, colour]).',
     params: [LAYER_ID, { name: 'type', type: 'number' }, { name: 'paramIndex', type: 'number' }, { name: 'value', type: 'number' }, { name: 'defaults', type: 'number[]', optional: true }] },
   { id: 'editor.toggleLayerEffect', store: 'editor', method: 'toggleLayerEffect', undoable: true,
     description: 'Enable/disable an effect-stack effect.', params: [LAYER_ID, { name: 'type', type: 'number' }] },
   { id: 'editor.removeLayerEffect', store: 'editor', method: 'removeLayerEffect', undoable: true,
     description: 'Remove an effect-stack effect.', params: [LAYER_ID, { name: 'type', type: 'number' }] },
   { id: 'editor.setLayerEffects', store: 'editor', method: 'setLayerEffects', undoable: true,
-    description: 'Replace the whole effect stack of an image / adjustment / precomp layer (one undo step). Order = render order. For text / shape layers use agent.applyLayerEffects.',
+    description: 'Replace the whole effect stack of an image / video / adjustment / precomp layer (one undo step). Order = render order. For text / shape layers use agent.applyLayerEffects.',
     params: [LAYER_ID, { name: 'effects', type: '{ type: number; enabled: boolean; params: number[] }[]' }] },
   { id: 'editor.addAdjustmentLayer', store: 'editor', method: 'addAdjustmentLayer', undoable: true, params: [], returns: 'new layer id (activeLayerId)',
     description: 'Add an adjustment layer (its effects apply to everything below it).' },
@@ -661,10 +663,17 @@ export const AGENT_ACTIONS: readonly AgentActionSpec[] = [
   // ----- B57 effects on text / shape layers (via a precomp) + positionable bulge (core/effects/layerEffects.ts) -----
   { id: 'agent.applyLayerEffects', store: 'agent', method: 'applyLayerEffects', undoable: true,
     returns: '{ layerId, wrapped, compositionId, effects: [{ effect, type, params }] }',
-    description: 'Put an effect stack (glitch, RGB split, bulge, twirl, wave, blur-free colour looks...) on ANY visual layer. Image / adjustment / precomp layers take it directly; a text, shape, video or lottie layer is first nested in a precomp (Precompose, the layer stays fully editable inside it) and the stack runs on that precomp, so nothing behind the layer is touched. Key a param afterwards with editor.setKeyframes on the returned layerId, path "effect.<type>.<paramIndex>" (e.g. "effect.245.0" = digitalGlitch amount). Undo: 1 step (2 when it wraps: precompose + effects).',
+    description: 'Put an effect stack (glitch, RGB split, bulge, twirl, wave, blur-free colour looks...) on ANY visual layer. Image / video / adjustment / precomp layers take it directly; a text, shape or lottie layer is first nested in a precomp (Precompose, the layer stays fully editable inside it) and the stack runs on that precomp, so nothing behind the layer is touched. Key a param afterwards with editor.setKeyframes on the returned layerId, path "effect.<type>.<paramIndex>" (e.g. "effect.245.0" = digitalGlitch amount). Undo: 1 step (2 when it wraps: precompose + effects).',
     params: [LAYER_ID, { name: 'effects', type: '{ effect: string; params?: number[]; enabled?: boolean }[]',
       description: 'Registry ids (src/core/effects/effectRegistry.ts). Useful: digitalGlitch [amount 0..1] (row-slice glitch + RGB offset), rgbSplit [px], chromaticAberration, bulge [amount -1..1, centreX, centreY, radius] (centre in UV 0..1 of the precomp = the comp, radius as a fraction of the comp height; radius 0 = centred), twirl, wave, ripple, pixelate.' },
       { name: 'mode', type: 'string', optional: true, values: ['replace', 'append'], description: 'replace (default) or append to the existing stack.' }] },
+
+  // ----- B91 shockwave ring (core/effects/impactEffects.ts) -----
+  { id: 'agent.shockwave', store: 'agent', method: 'shockwave', undoable: true,
+    returns: '{ layerId, effectType: 316, params, keyPaths: { radius, amplitude?, lift? }, box: { width, height }, endFrame }',
+    description: 'Shockwave ring (B91, the impact transition): one shockwave effect whose radius is keyed from nothing at startFrame to `radius` at startFrame + durationFrames (default ease cubicOut), with its push (amplitude) and lift fading to 0 by the end (fade: false keeps them). Inside the ring the image is pushed outward and split R / B (chroma), optionally brightened at the front (lift). Best on an adjustment layer above the shot (editor.addAdjustmentLayer: it warps everything below, centre in comp px); also directly on an image / video / precomp layer (centre in comp px, converted to the layer at startFrame). Re-running replaces the layer\'s shockwave. Tune afterwards with editor.setKeyframes on keyPaths or editor.setLayerEffectParam (type 316). One undo step.',
+    params: [LAYER_ID, { name: 'options', type: '{ startFrame: number; durationFrames: number; centre?: [x, y]; radius?: number; width?: number; amplitude?: number; chroma?: number; lift?: number; ease?: string | [number, number, number, number]; fade?: boolean }',
+      description: 'centre: comp px (default the comp centre). radius: final ring radius px (default 0.75 x the longer comp side). width: ring half-thickness px (default 6% of the comp height). amplitude: outward push px (default 3% of the height; negative pulls in). chroma: R / B split along the push (default 0.3, 0 = none). lift: ring brightening 0..1 (default 0).' }] },
 
   // ----- B54 pixel-block dissolve / build-on + 8-bit sparkle (core/pixelBlocks.ts, animation-templates/pixelSparkle.ts) -----
   { id: 'agent.liquidDrip', store: 'agent', method: 'liquidDrip', undoable: true,
@@ -1010,7 +1019,7 @@ export const AGENT_FEATURES: readonly AgentFeature[] = [
     ui: 'Inspector > Masks tab > add a mask; reveal buttons in the same tab',
     actions: ['editor.addMask', 'editor.removeMask', 'editor.updateMaskProperty', 'editor.addMaskKeyframe', 'editor.applyMaskReveal'], status: 'shipped' },
   { id: 'effects.layer-stack', area: 'effects', name: 'Effect stack on text / shape layers (via precomp) + positionable bulge',
-    description: 'Glitch, RGB split, bulge, twirl, wave and the rest of the effect stack on any visual layer: precomp layers carry a stack (keyable params), and text / shape / video layers get one by being nested in a precomp. The bulge warp takes a centre and radius, so a word can bulge in place.',
+    description: 'Glitch, RGB split, bulge, twirl, wave and the rest of the effect stack on any visual layer: precomp layers carry a stack (keyable params), video layers too (B91), and text / shape layers get one by being nested in a precomp. The bulge warp takes a centre and radius, so a word can bulge in place.',
     ui: 'Agent / MCP (agent.applyLayerEffects); in the app: Precompose, then the effect stack on the precomp',
     actions: ['agent.applyLayerEffects', 'editor.setLayerEffectParam', 'editor.setLayerEffects', 'editor.toggleLayerEffect', 'editor.removeLayerEffect', 'editor.setKeyframes'], status: 'shipped',
     notes: 'Effects sample the layer\'s own texture: the precomp is the comp size, so warps read UV of the comp (bulge centre = layer centre / comp size). Layers below stay untouched.' },
@@ -1029,7 +1038,12 @@ export const AGENT_FEATURES: readonly AgentFeature[] = [
     description: 'A layer composites onto what is below it in Add (linear dodge), Screen or Multiply instead of Normal: fire / spark / flare / light-leak elements on black, haze and glow plates, grime and shadow overlays. Applies to the whole layer (a particle layer blends as one canvas, a precomp as one image), with its blur / glow / shadow / motion blur / track matte, in preview, render_frame and export.',
     ui: 'Inspector > Layer > Blend dropdown',
     actions: ['editor.setBlendMode'], status: 'partial',
-    notes: "Rendered: normal, add, screen, multiply. Stored but drawn as Normal (B11c-gpu): darken, lighten, color burn / dodge, overlay, soft / hard light, difference, exclusion. add = min(1, below + layer x alpha) (brighter than the W3C formula only where a semi-transparent pixel clips); screen and multiply follow the W3C formula exactly. Inside a precomp a blended layer blends with the precomp's own contents (over transparent areas it looks Normal), then the precomp composites with its own mode. Glow / shadow of a blended layer composite as usual (the glow is additive anyway); the object itself blends. Cloner copies use the source layer's mode; text glyph stamps blend one by one." },
+    notes: "Rendered: normal, add, screen, multiply. Stored but drawn as Normal (B11c-gpu): darken, lighten, color burn / dodge, overlay, soft / hard light, difference, exclusion. add = min(1, below + layer x alpha) (brighter than the W3C formula only where a semi-transparent pixel clips); screen and multiply follow the W3C formula exactly. Inside a precomp a blended layer blends with the precomp's own contents (over transparent areas it looks Normal), then the precomp composites with its own mode. Glow / shadow of a blended layer composite as usual (the glow is additive anyway); the object itself blends. Cloner copies use the source layer's mode; a text layer's glyph stamps (and a pen path's stroke over its fill) are flattened first and blend once." },
+  { id: 'effects.impact-finishing', area: 'effects', name: 'Impact finishing: effects on video, shockwave, halation, upscale, spin blur, grain v2, custom split tone',
+    description: 'B91. Video layers take the effect stack + basic filters directly (grade, sharpen, key, warp the footage without a precomp). New effects: shockwave (316, an expanding ring that pushes the image outward with an R / B split and optional lift; agent.shockwave keys it in one call), halation (317, red-orange film bleed around highlights), upscale (318, bicubic / Lanczos-2 reconstruction + contrast-adaptive sharpen for low-res footage scaled up), splitToneCustom (166, luminance-preserving gradient map through any shadow / highlight colours), film grain v2 (155: + size, colour). Layer Blur gains a Spin type (rotational, strength = arc degrees) and a keyframable centre (blur.centerX / blur.centerY); the basic filters keyframe (filters.exposure / brightness / contrast / saturation / gamma on image, video and adjustment layers: flash frames, exposure punches).',
+    ui: 'Video / image / adjustment layer > Inspector > Filters (Distortion > Shockwave, Glow & Lighting > Halation, Sharpen > Upscale, Color Stylization > Split Tone (custom colours), Noise > Film Grain, Blur > Spin Blur); every param in Applied Effects > sliders icon. Effects tab > Blur > Spin.',
+    actions: ['agent.shockwave', 'editor.setLayerEffectParam', 'editor.setLayerEffects', 'agent.applyLayerEffects', 'editor.setKeyframes', 'editor.updateLayerProperty'], status: 'browser-gated',
+    notes: 'Params: shockwave [amplitude, centreX, centreY, radius, width, chroma, lift] (centre in the layer texture UV, lengths in layer heights; on an adjustment layer the layer is the comp). halation [amount, threshold, radius px, tintR, tintG, tintB] (default tint #FF4A1A). upscale [sharpen 0..1, kernel 0 Catmull-Rom / 1 Lanczos-2]. splitToneCustom [amount, shadowR, G, B, highlightR, G, B] (0..1; the crossover sits between the lumas of the two colours, so a darker / lighter colour moves the balance). filmGrain [amount, size px (0 = the original fine grain), colour 0..1]. Keyframe any param with editor.setKeyframes path "effect.<type>.<paramIndex>"; filters with "filters.exposure" etc.; the blur centre with "blur.centerX" / "blur.centerY" (comp UV). CPU twins: src/core/effects/impactEffects.ts (npm run verify:impact-effects); pixels: npm run gpu:impact-effects.' },
   { id: 'effects.motion-blur', area: 'effects', name: 'Motion blur',
     description: 'Per-layer motion blur from the layer movement (position, rotation, scale), with a composition shutter angle / phase and sample count. Text animators blur per glyph.',
     ui: 'Select a layer > Inspector > Effects > Motion Blur (per-layer shutter); Toolbar > composition settings > Shutter / MB Samples',
@@ -1039,7 +1053,7 @@ export const AGENT_FEATURES: readonly AgentFeature[] = [
     description: 'Per-layer drop shadow, glow, blur and a stack of stylize / colour / glitch effects.',
     ui: 'Inspector > Effects tab', actions: ['editor.enableLayerEffect', 'editor.setLayerEffectParam', 'editor.toggleLayerEffect', 'editor.removeLayerEffect'], status: 'browser-gated' },
   { id: 'effects.animated-params', area: 'effects', name: 'Animated glow, shadow, blur and effect params',
-    description: 'Keyframe glow intensity / radius / threshold / colour, shadow distance / angle / blur / scale / colour, the layer blur radius / strength / angle (blur-in and blur-out reveals) and any effect-stack param (pixelate size, RGB split, glitch amount, saturation...).',
+    description: 'Keyframe glow intensity / radius / threshold / colour, shadow distance / angle / blur / scale / colour, the layer blur radius / strength / angle / centre (blur-in and blur-out reveals), the basic filters of image / video / adjustment layers (B91: exposure punches, flash frames) and any effect-stack param (pixelate size, RGB split, glitch amount, saturation...).',
     ui: 'Agent / MCP: enable the effect (editor.enableLayerEffect / editor.setLayerEffectParam), then editor.addKeyframe or editor.setKeyframes on its path; the keys show in the timeline under "Animated"',
     actions: ['editor.enableLayerEffect', 'editor.setLayerEffectParam', 'editor.setKeyframes', 'editor.addKeyframe'], status: 'shipped',
     notes: `Paths: ${ANIM_FX_PATHS.join(', ')}, effect.<type>.<paramIndex>. A blur radius keyed to 0 drops the blur pass on those frames. Pixel-proven headless by npm run gpu:anim-props.` },

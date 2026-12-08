@@ -1,0 +1,47 @@
+{
+  "id": "shockwave-hit",
+  "name": "Shockwave hit (ring + exposure punch)",
+  "category": "transition",
+  "description": "An impact that pushes the whole frame: an adjustment layer over everything below it carries a shockwave ring that starts at the hit point, races outward and fades (R / B split inside the ring, a bright leading edge), plus an exposure punch that flashes on the hit frame and decays. Stack it above the shot it hits (creation order is stacking order). Pair with light-flash for a coloured light hit, or end the ring on a cut to carry the energy into the next shot.",
+  "source": [
+    "r05 impact / boom moment: the hit lands on one frame and the energy eases out over about half a second (TASTE.md 3), here as a shockwave ring + exposure punch (B91)",
+    "Impact track brief (Dec 2026): a shockwave ring that drags the image into the next shot"
+  ],
+  "taste": [
+    "TASTE.md 3 Timing (fast in, slow out)", "TASTE.md 10 Transitions"
+  ],
+  "params": {
+    "cx": { "type": "number", "default": 0.5, "min": 0, "max": 1, "description": "Hit point X as a fraction of the comp width (a muzzle tip, a landing point)." },
+    "cy": { "type": "number", "default": 0.5, "min": 0, "max": 1, "description": "Hit point Y as a fraction of the comp height." },
+    "radius": { "type": "number", "default": 0.9, "min": 0.05, "description": "Final ring radius as a fraction of the longer comp side (0.9 = it leaves the frame)." },
+    "length": { "type": "number", "default": 14, "min": 2, "description": "Frames at 30 fps the ring takes to reach its radius (and the layer's length)." },
+    "amplitude": { "type": "number", "default": 0.03, "description": "Outward push as a fraction of the comp height (negative pulls inward)." },
+    "chroma": { "type": "number", "default": 0.35, "description": "R / B split along the push (0 = none)." },
+    "lift": { "type": "number", "default": 0.25, "min": 0, "max": 1, "description": "Brightening of the ring's leading edge (0 = none)." },
+    "flash": { "type": "number", "default": 0.6, "min": 0, "description": "Exposure punch in stops on the hit frame, decaying over 6 frames at 30 fps (0 = none)." },
+    "name": { "type": "string", "default": "Shockwave", "description": "Layer name." }
+  },
+  "length30": "length",
+  "checkFrames30": ["length * 0.15", "length * 0.5"],
+  "lets": {},
+  "steps": [
+    { "id": "adj", "action": "editor.addAdjustmentLayer", "args": {}, "layer": true },
+    { "let": { "A": "@adj.activeLayerId" } },
+    { "action": "editor.renameLayer", "args": { "id": "{{A}}", "name": "{{name}}" } },
+    { "action": "agent.setClipTiming", "args": { "layerId": "{{A}}", "timing": { "startFrame": "{{start}}", "endFrame": "{{end}}" } } },
+    { "id": "sw", "action": "agent.shockwave", "args": { "layerId": "{{A}}", "options": {
+      "startFrame": "{{start}}", "durationFrames": "{{max(1, end - start)}}",
+      "centre": ["{{W * cx}}", "{{H * cy}}"], "radius": "{{max(W, H) * radius}}", "width": "{{H * 0.06}}",
+      "amplitude": "{{H * amplitude}}", "chroma": "{{chroma}}", "lift": "{{lift}}", "ease": "cubicOut" } } },
+    {
+      "when": "flash > 0",
+      "action": "editor.setKeyframes",
+      "args": { "layerId": "{{A}}", "propertyPath": "filters.exposure", "keyframes": [
+        { "frame": "{{start}}", "value": "{{flash}}", "ease": "cubicOut" },
+        { "frame": "{{min(end, start + f(6))}}", "value": 0, "ease": "hold" }
+      ] }
+    }
+  ],
+  "returns": { "layerId": "{{A}}", "endFrame": "{{end}}", "keyPaths": "{{@sw.result.keyPaths}}" },
+  "example": { "params": { "cx": 0.77, "cy": 0.37 }, "startFrame": 108 }
+}

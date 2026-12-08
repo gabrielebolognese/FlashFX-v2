@@ -15,7 +15,7 @@ export const DEFORM_PRESETS: StylizePreset[] = [
   { name: 'ripple', label: 'Ripple', effects: [fx(EFFECT_TYPE.ripple, 0.5)] },
   { name: 'wobble', label: 'Wobble', effects: [fx(EFFECT_TYPE.wave, 0.3), fx(EFFECT_TYPE.twirl, 0.15)] },
   { name: 'melt', label: 'Melt', effects: [fx(EFFECT_TYPE.turbulentDisplace, 0.6)] },
-  { name: 'bulge', label: 'Bulge', effects: [fx(EFFECT_TYPE.bulge, 0.5)] },
+  { name: 'bulge', label: 'Bulge', effects: [fx(EFFECT_TYPE.bulge, 0.5, 0.5, 0.5, 0)] },
   { name: 'pinch', label: 'Pinch', effects: [fx(EFFECT_TYPE.pinch, 0.5)] },
   { name: 'vortex', label: 'Vortex', effects: [fx(EFFECT_TYPE.twirl, 0.6), fx(EFFECT_TYPE.ripple, 0.2)] },
 ];

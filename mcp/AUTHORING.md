@@ -413,8 +413,17 @@ Never leave real motion on linear (the default for `addKeyframe`), except progre
   their blur / glow / shadow / motion blur / track matte, in `render_frame` and export. The other modes are
   stored but draw as Normal. Recipe `light-flash` = a warm Add plate that hits and decays on an impact. Details
   and limits: `docs/IMPACT-TOOLKIT.md`.
+- **Impact finishing (B91).** Video layers take the effect stack and basic filters DIRECTLY (no precomp):
+  `editor.setLayerEffectParam` / `editor.setLayerEffects` / `agent.applyLayerEffects` on the clip. New effects:
+  `shockwave` 316 (`agent.shockwave { layerId, options: { startFrame, durationFrames, centre?, radius?, width?,
+  amplitude?, chroma?, lift? } }` keys an expanding ring in one call; best on an adjustment layer above the shot),
+  `halation` 317 (red-orange bleed around highlights), `upscale` 318 (bicubic / Lanczos + sharpen for 480p
+  footage scaled up), `splitToneCustom` 166 (shadow / highlight colours, luminance-preserving), `filmGrain` 155
+  now `[amount, size px, colour]`. Layer Blur type `spin` (strength = arc degrees) with a keyframable centre
+  (`blur.centerX` / `blur.centerY`, comp UV); basic filters keyframe (`filters.exposure` etc.: flash frames).
+  Recipe `shockwave-hit` = ring + exposure punch. Params and limits: `docs/IMPACT-TOOLKIT.md`.
 - **Effects on text and shapes (B57).** `agent.applyLayerEffects { layerId, effects: [{ effect, params? }], mode? }`
-  puts an effect stack on any visual layer. A text / shape / video layer is first nested in a precomp
+  puts an effect stack on any visual layer. A text / shape layer is first nested in a precomp
   (it stays editable inside: `editor.enterPrecomp { compositionId }`), and the stack runs on the precomp
   texture, so the layers behind are untouched; the result's `layerId` is the precomp. Ids from
   `src/core/effects/effectRegistry.ts`: `digitalGlitch [amount 0..1]` (row slices + RGB offset: r01 title

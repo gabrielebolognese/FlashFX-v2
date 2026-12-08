@@ -19,6 +19,17 @@
 //               fixed-uniform filters.
 export type EffectClass = 'color' | 'warp' | 'spatial' | 'wire' | 'legacy';
 
+/** B91: one tunable param of a multi-param effect (the Filters panel's Applied Effects editor). `color`
+ *  marks the FIRST of three consecutive params that form an RGB colour (0..1 each) - the editor shows a
+ *  colour picker for the triple. */
+export interface EffectParamMeta {
+  name: string;
+  min: number;
+  max: number;
+  step: number;
+  color?: boolean;
+}
+
 export interface EffectDef {
   /** Matches the filter id in filterDefinitions.ts. */
   id: string;
@@ -29,6 +40,8 @@ export interface EffectDef {
   paramCount: number;
   /** Default params used when the effect is first created. */
   defaults: number[];
+  /** B91: per-param metadata (index = param index) for effects with more than one meaningful param. */
+  params?: EffectParamMeta[];
 }
 
 // Filters that render through the original fixed uniform fields, not the stack.
@@ -77,6 +90,9 @@ export const EFFECT_TYPE = {
   // HSL secondary (class A color): hue/sat/lightness, optionally hue-range gated. params:
   // [hueShiftDeg, satScale, lightAdd, rangeCenter, rangeWidth]. rangeWidth>=1 = global.
   hslSecondary: 165,
+  // B91 custom-colour split tone (class A colour, luminance-preserving gradient map through two colours):
+  // params [amount, shadowR, shadowG, shadowB, highlightR, highlightG, highlightB]. core/effects/impactEffects.ts.
+  splitToneCustom: 166,
   // B1 - geometry & radial distortion (200–218), UV warp (class B)
   rotate: 200, flipH: 201, flipV: 202, scale: 203, crop: 204, perspective: 205,
   shear: 206, skew: 207, affineTransform: 208, offset: 209, lensDistortion: 210,
@@ -118,6 +134,10 @@ export const EFFECT_TYPE = {
   // B61 liquid drip / melt (spatial, multi-tap upstream walk; core/effects/liquidDrip.ts holds the CPU twin + WGSL).
   // params [length px, floor V, spacing px, sway px, seed, flow, variance].
   liquidDrip: 315,
+  // B91 impact finishing (spatial, texture-aware; CPU twins + WGSL in core/effects/impactEffects.ts):
+  // shockwave [amplitude, centreX, centreY, radius, width, chroma, lift] (centre in UV, lengths in layer heights),
+  // halation [amount, threshold, radius px, tintR, tintG, tintB], upscale [sharpen, kernel 0 Catmull-Rom / 1 Lanczos-2].
+  shockwave: 316, halation: 317, upscale: 318,
 } as const;
 
 export const EFFECT_DEFS: EffectDef[] = [
@@ -178,6 +198,13 @@ export const EFFECT_DEFS: EffectDef[] = [
   { id: 'vignette',      type: EFFECT_TYPE.vignette,      klass: 'color', paramCount: 3, defaults: [0.6, 1.1, 0.6] },
   // [hueShiftDeg, satScale, lightAdd, rangeCenter, rangeWidth]. Slider drives hue; rangeWidth 1 = global.
   { id: 'hslSecondary',  type: EFFECT_TYPE.hslSecondary,  klass: 'color', paramCount: 5, defaults: [0, 1, 0, 0, 1] },
+  // B91: [amount, shadow RGB, highlight RGB] - defaults navy #14171F shadows, amber #FFB800 highlights. Slider drives amount.
+  { id: 'splitToneCustom', type: EFFECT_TYPE.splitToneCustom, klass: 'color', paramCount: 7, defaults: [0, 0.078, 0.09, 0.122, 1, 0.722, 0],
+    params: [
+      { name: 'Amount', min: 0, max: 1, step: 0.01 },
+      { name: 'Shadows', min: 0, max: 1, step: 0.001, color: true }, { name: 'Shadow G', min: 0, max: 1, step: 0.001 }, { name: 'Shadow B', min: 0, max: 1, step: 0.001 },
+      { name: 'Highlights', min: 0, max: 1, step: 0.001, color: true }, { name: 'Highlight G', min: 0, max: 1, step: 0.001 }, { name: 'Highlight B', min: 0, max: 1, step: 0.001 },
+    ] },
   { id: 'gradientFill',  type: EFFECT_TYPE.gradientFill,  klass: 'color', paramCount: 1, defaults: [0] },
   { id: 'noiseFill',     type: EFFECT_TYPE.noiseFill,     klass: 'color', paramCount: 1, defaults: [0] },
   { id: 'patternFill',   type: EFFECT_TYPE.patternFill,   klass: 'color', paramCount: 1, defaults: [0] },
@@ -187,7 +214,9 @@ export const EFFECT_DEFS: EffectDef[] = [
   { id: 'plasma',        type: EFFECT_TYPE.plasma,        klass: 'color', paramCount: 1, defaults: [0] },
   { id: 'clouds',        type: EFFECT_TYPE.clouds,        klass: 'color', paramCount: 1, defaults: [0] },
   { id: 'addNoise',      type: EFFECT_TYPE.addNoise,      klass: 'color', paramCount: 1, defaults: [0] },
-  { id: 'filmGrain',     type: EFFECT_TYPE.filmGrain,     klass: 'color', paramCount: 1, defaults: [0] },
+  // B91 grain v2: [amount, size px (0 = the original fine grain), colour 0..1 (0 = mono)]. Old 1-param grain unchanged.
+  { id: 'filmGrain',     type: EFFECT_TYPE.filmGrain,     klass: 'color', paramCount: 3, defaults: [0, 0, 0],
+    params: [{ name: 'Amount', min: 0, max: 1, step: 0.01 }, { name: 'Size', min: 0, max: 8, step: 0.1 }, { name: 'Colour', min: 0, max: 1, step: 0.01 }] },
   { id: 'gaussianNoise', type: EFFECT_TYPE.gaussianNoise, klass: 'color', paramCount: 1, defaults: [0] },
   { id: 'saltAndPepper', type: EFFECT_TYPE.saltAndPepper, klass: 'color', paramCount: 1, defaults: [0] },
   { id: 'perlinNoise',   type: EFFECT_TYPE.perlinNoise,   klass: 'color', paramCount: 1, defaults: [0] },
@@ -213,7 +242,9 @@ export const EFFECT_DEFS: EffectDef[] = [
   { id: 'pincushion',       type: EFFECT_TYPE.pincushion,       klass: 'warp', paramCount: 1, defaults: [0] },
   { id: 'fisheye',          type: EFFECT_TYPE.fisheye,          klass: 'warp', paramCount: 1, defaults: [0] },
   { id: 'spherize',         type: EFFECT_TYPE.spherize,         klass: 'warp', paramCount: 1, defaults: [0] },
-  { id: 'bulge',            type: EFFECT_TYPE.bulge,            klass: 'warp', paramCount: 1, defaults: [0] },
+  // B57 params [amount, centreX, centreY, radius]; radius 0 = the original centred bulge (B91: paramCount fixed to 4).
+  { id: 'bulge',            type: EFFECT_TYPE.bulge,            klass: 'warp', paramCount: 4, defaults: [0, 0.5, 0.5, 0],
+    params: [{ name: 'Amount', min: -1, max: 1, step: 0.01 }, { name: 'Centre X', min: 0, max: 1, step: 0.01 }, { name: 'Centre Y', min: 0, max: 1, step: 0.01 }, { name: 'Radius', min: 0, max: 1.5, step: 0.01 }] },
   { id: 'pinch',            type: EFFECT_TYPE.pinch,            klass: 'warp', paramCount: 1, defaults: [0] },
   { id: 'twirl',            type: EFFECT_TYPE.twirl,            klass: 'warp', paramCount: 1, defaults: [0] },
   { id: 'polarCoordinates', type: EFFECT_TYPE.polarCoordinates, klass: 'warp', paramCount: 1, defaults: [0] },
@@ -305,6 +336,19 @@ export const EFFECT_DEFS: EffectDef[] = [
   { id: 'datamosh',      type: EFFECT_TYPE.datamosh,      klass: 'spatial', paramCount: 1, defaults: [0] },
   // B61: [length px, floor V (<= 0 none), spacing px, sway px, seed, flow (-1..1, 0 outward), variance 0..1]. Slider drives length.
   { id: 'liquidDrip',    type: EFFECT_TYPE.liquidDrip,    klass: 'spatial', paramCount: 7, defaults: [0, 0, 14, 6, 1, 0, 0.9] },
+  // B91 impact finishing. Slider drives p0 (shockwave amplitude, halation amount, upscale sharpen).
+  { id: 'shockwave',     type: EFFECT_TYPE.shockwave,     klass: 'spatial', paramCount: 7, defaults: [0, 0.5, 0.5, 0.25, 0.08, 0.3, 0],
+    params: [
+      { name: 'Amplitude', min: -0.15, max: 0.15, step: 0.001 }, { name: 'Centre X', min: 0, max: 1, step: 0.01 }, { name: 'Centre Y', min: 0, max: 1, step: 0.01 },
+      { name: 'Radius', min: 0, max: 2, step: 0.005 }, { name: 'Ring width', min: 0.005, max: 1, step: 0.005 }, { name: 'Chroma', min: -1, max: 2, step: 0.01 }, { name: 'Lift', min: 0, max: 1, step: 0.01 },
+    ] },
+  { id: 'halation',      type: EFFECT_TYPE.halation,      klass: 'spatial', paramCount: 6, defaults: [0, 0.7, 18, 1, 0.29, 0.1],
+    params: [
+      { name: 'Amount', min: 0, max: 3, step: 0.01 }, { name: 'Threshold', min: 0, max: 0.99, step: 0.01 }, { name: 'Radius', min: 1, max: 120, step: 1 },
+      { name: 'Tint', min: 0, max: 1, step: 0.001, color: true }, { name: 'Tint G', min: 0, max: 1, step: 0.001 }, { name: 'Tint B', min: 0, max: 1, step: 0.001 },
+    ] },
+  { id: 'upscale',       type: EFFECT_TYPE.upscale,       klass: 'spatial', paramCount: 2, defaults: [0.5, 0],
+    params: [{ name: 'Sharpen', min: 0, max: 1, step: 0.01 }, { name: 'Lanczos-2', min: 0, max: 1, step: 1 }] },
 ];
 
 const BY_ID = new Map(EFFECT_DEFS.map((d) => [d.id, d]));

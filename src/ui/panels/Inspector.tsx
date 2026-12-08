@@ -267,8 +267,9 @@ export function Inspector() {
   const tabs: { id: InspectorTab; label: string; icon: React.ReactNode; show: boolean }[] = [
     { id: 'properties', label: 'Properties', icon: <Sliders size={13} />, show: true },
     { id: 'advanced', label: 'Advanced', icon: <Layers size={13} />, show: hasAdvanced },
-    // Adjustment layers (B11b-gpu) get the same Filters panel: its effects apply to everything below.
-    { id: 'filters', label: 'Filters', icon: <SlidersHorizontal size={13} />, show: isImage || layer.type === 'adjustment' },
+    // Adjustment layers (B11b-gpu) get the same Filters panel: its effects apply to everything below. Video
+    // layers (B91) take the stack directly on the footage.
+    { id: 'filters', label: 'Filters', icon: <SlidersHorizontal size={13} />, show: isImage || isVideo || layer.type === 'adjustment' },
     { id: 'colorCorrection', label: 'Color', icon: <Palette size={13} />, show: isImage },
     { id: 'motionPath', label: 'Motion Path', icon: <Route size={13} />, show: true },
     { id: 'effects', label: 'Effects', icon: <Wand2 size={13} />, show: hasEffects },
@@ -384,8 +385,8 @@ function InspectorTabContent({ tab, layer }: { tab: InspectorTab; layer: Layer }
     return <EffectsSection layer={layer} />;
   }
 
-  if (tab === 'filters' && (isImage || layer.type === 'adjustment')) {
-    return <ImageFiltersPanel layer={layer as ImageLayer | AdjustmentLayer} />;
+  if (tab === 'filters' && (isImage || isVideo || layer.type === 'adjustment')) {
+    return <ImageFiltersPanel layer={layer as ImageLayer | AdjustmentLayer | VideoLayer} />;
   }
 
   if (tab === 'colorCorrection' && isImage) {
@@ -1358,6 +1359,7 @@ const BLUR_TYPES: { value: BlurType; label: string }[] = [
   { value: 'gaussian', label: 'Gaussian' },
   { value: 'directional', label: 'Directional' },
   { value: 'radial', label: 'Radial' },
+  { value: 'spin', label: 'Spin' },
   { value: 'kawase', label: 'Kawase' },
 ];
 
@@ -1646,12 +1648,19 @@ function EffectsSection({ layer }: { layer: Layer }) {
             </>
           )}
 
-          {blur.type === 'radial' && (
+          {(blur.type === 'radial' || blur.type === 'spin') && (
             <>
-              <ShadowSlider
-                label="Strength" suffix="" min={0} max={100} step={1} value={blur.strength}
-                onChange={(v) => updateLayerProperty(layer.id, 'blur.strength', v)}
-              />
+              {blur.type === 'spin' ? (
+                <ShadowSlider
+                  label="Arc" suffix="°" min={0} max={90} step={0.5} value={blur.strength} precision={1}
+                  onChange={(v) => updateLayerProperty(layer.id, 'blur.strength', v)}
+                />
+              ) : (
+                <ShadowSlider
+                  label="Strength" suffix="" min={0} max={100} step={1} value={blur.strength}
+                  onChange={(v) => updateLayerProperty(layer.id, 'blur.strength', v)}
+                />
+              )}
               <ShadowSlider
                 label="Center X" suffix="" min={0} max={1} step={0.01} value={blur.centerX} precision={2}
                 onChange={(v) => updateLayerProperty(layer.id, 'blur.centerX', v)}

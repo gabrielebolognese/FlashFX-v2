@@ -1,19 +1,19 @@
-import { useState, useCallback } from 'react';
-import { ChevronRight, Search, RotateCcw, Upload, ChevronUp, ChevronDown, X, Eye, EyeOff, Layers, Lock, Bookmark, Sparkles } from 'lucide-react';
+import { useState, useCallback, Fragment } from 'react';
+import { ChevronRight, Search, RotateCcw, Upload, ChevronUp, ChevronDown, X, Eye, EyeOff, Layers, Lock, Bookmark, Sparkles, SlidersHorizontal } from 'lucide-react';
 import { FILTER_CATEGORIES, type FilterDef, type FilterCategory } from './filterDefinitions';
-import type { ImageLayer, AdjustmentLayer } from '../../../core/types';
+import type { ImageLayer, AdjustmentLayer, VideoLayer, LayerEffect } from '../../../core/types';
 
-// The panel edits an image layer's own filters / effect stack, or an adjustment layer's (B11b-gpu),
-// whose stack applies to everything below it. Both carry `filters` (partial on an adjustment),
-// `effects`, `blur` and `glow`.
-type FilterableLayer = ImageLayer | AdjustmentLayer;
+// The panel edits an image or video (B91) layer's own filters / effect stack, or an adjustment layer's
+// (B11b-gpu), whose stack applies to everything below it. All carry `filters` (partial on an adjustment
+// / video), `effects`, `blur` and `glow`.
+type FilterableLayer = ImageLayer | AdjustmentLayer | VideoLayer;
 import { useEditorStore } from '../../../store/editor';
 import { useEffectPresetStore } from '../../../store/effectPresets';
 import { STYLIZE_PRESETS, applyStylizePreset, type StylizePreset } from '../../../core/effects/stylizePresets';
 import { GLITCH_PRESETS } from '../../../core/effects/glitchPresets';
 import { LIGHT_PRESETS } from '../../../core/effects/lightPresets';
 import { DEFORM_PRESETS } from '../../../core/effects/deformPresets';
-import { getEffectDef, getEffectDefByType, isLegacyFilter } from '../../../core/effects/effectRegistry';
+import { getEffectDef, getEffectDefByType, isLegacyFilter, type EffectParamMeta } from '../../../core/effects/effectRegistry';
 import { isWireFilter, buildWire, readWireValue } from '../../../core/effects/wireEffects';
 
 // Flat filter-id → display label, so the applied-effects list can name a stacked
@@ -163,6 +163,7 @@ export function ImageFiltersPanel({ layer }: { layer: FilterableLayer }) {
           onReorder={reorderLayerEffect}
           onToggle={toggleLayerEffect}
           onRemove={removeLayerEffect}
+          onParam={setLayerEffectParam}
         />
         <LookPresetBar layer={layer} title="Stylise Looks" presets={STYLIZE_PRESETS} />
         <LookPresetBar layer={layer} title="Glitch" presets={GLITCH_PRESETS} />
@@ -200,14 +201,29 @@ function AppliedEffects({
   onReorder,
   onToggle,
   onRemove,
+  onParam,
 }: {
   layer: FilterableLayer;
   onReorder: (layerId: string, type: number, direction: 'up' | 'down') => void;
   onToggle: (layerId: string, type: number) => void;
   onRemove: (layerId: string, type: number) => void;
+  onParam: (layerId: string, type: number, paramIndex: number, value: number, defaults?: number[]) => void;
 }) {
+  const [openType, setOpenType] = useState<number | null>(null);
+  const setLayerEffects = useEditorStore((s) => s.setLayerEffects);
   const effects = layer.effects ?? [];
   if (effects.length === 0) return null;
+  // B91: a colour triple changes in ONE undo step (the whole stack with that effect's three params replaced).
+  const setColor = (type: number, first: number, rgb: [number, number, number], defaults: number[]) => {
+    const next: LayerEffect[] = effects.map((e) => {
+      if (e.type !== type) return e;
+      const params = e.params.slice();
+      while (params.length < first + 3) params.push(defaults[params.length] ?? 0);
+      params[first] = rgb[0]; params[first + 1] = rgb[1]; params[first + 2] = rgb[2];
+      return { ...e, params };
+    });
+    setLayerEffects(layer.id, next);
+  };
 
   return (
     <div className="mb-2 mx-1 rounded-md border border-hairline bg-[#0a1524] overflow-hidden">
@@ -222,7 +238,8 @@ function AppliedEffects({
           const label = def ? (EFFECT_ID_TO_LABEL[def.id] ?? def.id) : `Effect #${e.type}`;
           const enabled = e.enabled !== false;
           return (
-            <div key={e.type} className="flex items-center gap-1 px-2 py-[3px] hover:bg-white/[0.02] group/eff">
+            <Fragment key={e.type}>
+            <div className="flex items-center gap-1 px-2 py-[3px] hover:bg-white/[0.02] group/eff">
               <button
                 onClick={() => onToggle(layer.id, e.type)}
                 className={`flex-shrink-0 transition-colors ${enabled ? 'text-accent hover:text-accent-hover' : 'text-slate-600 hover:text-slate-400'}`}
@@ -233,6 +250,15 @@ function AppliedEffects({
               <span className={`text-[10px] flex-1 truncate ${enabled ? 'text-slate-300' : 'text-slate-600 line-through'}`} title={label}>
                 {label}
               </span>
+              {def?.params && (
+                <button
+                  onClick={() => setOpenType(openType === e.type ? null : e.type)}
+                  className={`flex-shrink-0 ${openType === e.type ? 'text-accent' : 'text-slate-600 hover:text-slate-300'}`}
+                  title="Edit parameters"
+                >
+                  <SlidersHorizontal size={11} />
+                </button>
+              )}
               <button
                 onClick={() => onReorder(layer.id, e.type, 'up')}
                 disabled={i === 0}
@@ -257,11 +283,75 @@ function AppliedEffects({
                 <X size={11} />
               </button>
             </div>
+            {def?.params && openType === e.type && (
+              <EffectParamEditor
+                effect={e}
+                defaults={def.defaults}
+                params={def.params}
+                onParam={(i, v) => onParam(layer.id, e.type, i, v, def.defaults)}
+                onColor={(i, rgb) => setColor(e.type, i, rgb, def.defaults)}
+              />
+            )}
+            </Fragment>
           );
         })}
       </div>
     </div>
   );
+}
+
+const toHex = (r: number, g: number, b: number) =>
+  '#' + [r, g, b].map((v) => Math.round(Math.min(1, Math.max(0, v)) * 255).toString(16).padStart(2, '0')).join('');
+
+/** B91: every param of a multi-param effect (shockwave centre / radius, split-tone colours, grain size...).
+ *  A param flagged `color` starts an RGB triple shown as one colour picker. Keyframe a param from the
+ *  timeline / agent with the path "effect.<type>.<paramIndex>". */
+function EffectParamEditor({
+  effect, defaults, params, onParam, onColor,
+}: {
+  effect: LayerEffect;
+  defaults: number[];
+  params: EffectParamMeta[];
+  onParam: (index: number, value: number) => void;
+  onColor: (first: number, rgb: [number, number, number]) => void;
+}) {
+  const val = (i: number) => effect.params[i] ?? defaults[i] ?? 0;
+  const rows: JSX.Element[] = [];
+  for (let i = 0; i < params.length; i++) {
+    const m = params[i];
+    if (m.color) {
+      const first = i;
+      rows.push(
+        <label key={i} className="flex items-center gap-2 text-[9px] text-slate-400">
+          <span className="w-20 truncate">{m.name}</span>
+          <input
+            type="color"
+            value={toHex(val(first), val(first + 1), val(first + 2))}
+            onChange={(ev) => {
+              const h = ev.target.value;
+              onColor(first, [parseInt(h.slice(1, 3), 16) / 255, parseInt(h.slice(3, 5), 16) / 255, parseInt(h.slice(5, 7), 16) / 255]);
+            }}
+            className="h-4 w-8 cursor-pointer rounded border border-hairline bg-transparent"
+          />
+          <span className="font-mono text-slate-500">{toHex(val(first), val(first + 1), val(first + 2))}</span>
+        </label>,
+      );
+      i += 2;
+      continue;
+    }
+    rows.push(
+      <label key={i} className="flex items-center gap-2 text-[9px] text-slate-400">
+        <span className="w-20 truncate" title={`effect.${effect.type}.${i}`}>{m.name}</span>
+        <input
+          type="range" min={m.min} max={m.max} step={m.step} value={val(i)}
+          onChange={(ev) => onParam(i, Number(ev.target.value))}
+          className="flex-1 accent-[#d9a521]"
+        />
+        <span className="w-10 text-right font-mono text-slate-500">{Number(val(i).toFixed(3))}</span>
+      </label>,
+    );
+  }
+  return <div className="space-y-1 px-3 pb-1.5 pt-0.5">{rows}</div>;
 }
 
 // Effect presets (B11a): save the current effect stack as a named, reusable preset and apply/delete
@@ -314,7 +404,7 @@ function EffectPresetBar({ layer }: { layer: FilterableLayer }) {
         </button>
       </div>
       {presets.length === 0 ? (
-        <p className="text-[9px] text-slate-600">Save an effect stack to reuse it on any image or adjustment layer.</p>
+        <p className="text-[9px] text-slate-600">Save an effect stack to reuse it on any image, video or adjustment layer.</p>
       ) : (
         <div className="flex flex-wrap gap-1">
           {presets.map((p) => (

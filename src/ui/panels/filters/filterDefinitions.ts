@@ -72,6 +72,8 @@ export const FILTER_CATEGORIES: FilterCategory[] = [
       { id: 'channelMixer', label: 'Channel Mixer', type: 'slider', min: -1, max: 1, step: 0.01, defaultValue: 0 },
       { id: 'colorBalance', label: 'Color Balance', type: 'slider', min: -1, max: 1, step: 0.01, defaultValue: 0 },
       { id: 'splitToning', label: 'Split Toning', type: 'slider', min: 0, max: 1, step: 0.01, defaultValue: 0 },
+      // B91: shadow / highlight colours editable in Applied Effects (defaults navy shadows, amber highlights).
+      { id: 'splitToneCustom', label: 'Split Tone (custom colours)', type: 'slider', min: 0, max: 1, step: 0.01, defaultValue: 0 },
       { id: 'lutLoader', label: 'LUT Loader (.cube)', type: 'file', defaultValue: 0 },
       { id: 'falseColor', label: 'False Color', type: 'slider', min: 0, max: 1, step: 0.01, defaultValue: 0 },
       { id: 'thermalVision', label: 'Thermal Vision', type: 'slider', min: 0, max: 1, step: 0.01, defaultValue: 0 },
@@ -88,6 +90,8 @@ export const FILTER_CATEGORIES: FilterCategory[] = [
       { id: 'directionalBlur', label: 'Directional Blur', type: 'slider', min: 0, max: 50, step: 0.1, defaultValue: 0 },
       { id: 'radialBlur', label: 'Radial Blur', type: 'slider', min: 0, max: 50, step: 0.1, defaultValue: 0 },
       { id: 'zoomBlur', label: 'Zoom Blur', type: 'slider', min: 0, max: 50, step: 0.1, defaultValue: 0 },
+      // B91: rotational blur around the blur centre (slider = total arc in degrees).
+      { id: 'spinBlur', label: 'Spin Blur', type: 'slider', min: 0, max: 90, step: 0.5, defaultValue: 0 },
       { id: 'lensBlur', label: 'Lens Blur', type: 'slider', min: 0, max: 30, step: 0.1, defaultValue: 0 },
       { id: 'motionBlur', label: 'Motion Blur', type: 'slider', min: 0, max: 50, step: 0.1, defaultValue: 0 },
       { id: 'tiltShift', label: 'Tilt Shift', type: 'slider', min: 0, max: 30, step: 0.1, defaultValue: 0 },
@@ -103,6 +107,8 @@ export const FILTER_CATEGORIES: FilterCategory[] = [
     filters: [
       { id: 'sharpen', label: 'Sharpen', type: 'slider', min: 0, max: 5, step: 0.01, defaultValue: 0 },
       { id: 'unsharpMask', label: 'Unsharp Mask', type: 'slider', min: 0, max: 5, step: 0.01, defaultValue: 0 },
+      // B91: bicubic / Lanczos reconstruction + contrast-adaptive sharpen for low-res footage scaled up (slider = sharpen).
+      { id: 'upscale', label: 'Upscale (Bicubic + Sharpen)', type: 'slider', min: 0, max: 1, step: 0.01, defaultValue: 0 },
       { id: 'highPass', label: 'High Pass', type: 'slider', min: 0, max: 20, step: 0.1, defaultValue: 0 },
       { id: 'edgeEnhance', label: 'Edge Enhance', type: 'slider', min: 0, max: 3, step: 0.01, defaultValue: 0 },
       { id: 'detailEnhance', label: 'Detail Enhance', type: 'slider', min: 0, max: 3, step: 0.01, defaultValue: 0 },
@@ -117,6 +123,8 @@ export const FILTER_CATEGORIES: FilterCategory[] = [
       { id: 'bulge', label: 'Bulge', type: 'slider', min: -1, max: 1, step: 0.01, defaultValue: 0 },
       { id: 'pinch', label: 'Pinch', type: 'slider', min: -1, max: 1, step: 0.01, defaultValue: 0 },
       { id: 'twirl', label: 'Twirl', type: 'slider', min: -360, max: 360, step: 1, defaultValue: 0 },
+      // B91: expanding ring that pushes the image outward (slider = amplitude; centre / radius / width / chroma / lift in Applied Effects).
+      { id: 'shockwave', label: 'Shockwave', type: 'slider', min: -0.15, max: 0.15, step: 0.001, defaultValue: 0 },
       { id: 'wave', label: 'Wave', type: 'slider', min: 0, max: 50, step: 0.1, defaultValue: 0 },
       { id: 'ripple', label: 'Ripple', type: 'slider', min: 0, max: 50, step: 0.1, defaultValue: 0 },
       { id: 'zigzag', label: 'Zigzag', type: 'slider', min: 0, max: 50, step: 0.1, defaultValue: 0 },
@@ -191,6 +199,8 @@ export const FILTER_CATEGORIES: FilterCategory[] = [
       { id: 'softGlow', label: 'Soft Glow', type: 'slider', min: 0, max: 1, step: 0.01, defaultValue: 0 },
       { id: 'neonGlow', label: 'Neon Glow', type: 'slider', min: 0, max: 1, step: 0.01, defaultValue: 0 },
       { id: 'lightRays', label: 'Light Rays', type: 'slider', min: 0, max: 1, step: 0.01, defaultValue: 0 },
+      // B91: film halation, red-orange bleed around highlights (slider = amount).
+      { id: 'halation', label: 'Halation', type: 'slider', min: 0, max: 3, step: 0.01, defaultValue: 0 },
       { id: 'lightWrap', label: 'Light Wrap', type: 'slider', min: 0, max: 1, step: 0.01, defaultValue: 0 },
       { id: 'lensFlare', label: 'Lens Flare', type: 'slider', min: 0, max: 1, step: 0.01, defaultValue: 0 },
       { id: 'sunRays', label: 'Sun Rays', type: 'slider', min: 0, max: 1, step: 0.01, defaultValue: 0 },

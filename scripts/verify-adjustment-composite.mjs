@@ -133,7 +133,7 @@ try {
     near(u[4], 12, 1e-6, 'params.x radius'); near(u[5], Math.PI / 2, 1e-6, 'params.y angle (rad)');
     near(u[6], 40, 1e-6, 'params.z strength'); assert.equal(u[7], BLURFX_MODE.directional, 'params.w mode');
     near(u[8], 0.3, 1e-6); near(u[9], 0.7, 1e-6); assert.equal(u[10], 2, 'extra.x pass index'); assert.equal(u[11], 3);
-    assert.deepEqual(BLURFX_MODE, { gaussian: 0, directional: 1, radial: 2, kawase: 3 });
+    assert.deepEqual(BLURFX_MODE, { gaussian: 0, directional: 1, radial: 2, kawase: 3, spin: 4 }); // spin: B91
   });
 
   check('packBlurFx(null): the passthrough uniform (radius = strength = 0, so the gaussian V entry copies)', () => {

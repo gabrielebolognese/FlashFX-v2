@@ -1,8 +1,8 @@
 // B57: effects on text / shape layers through a precomp, plus a positionable bulge warp. The pure half:
 //  - parseAgentEffects: the agent's effect list ({ effect: "digitalGlitch", params } or { type, params })
 //    -> a LayerEffect stack (registry defaults filled, at most 7 params per slot like the shader);
-//  - layerEffectsRoute: whether a layer takes the stack directly (image / adjustment / precomp) or is
-//    nested in a precomp first (text, shape, video, lottie: the precomp texture is what the effect reads);
+//  - layerEffectsRoute: whether a layer takes the stack directly (image / video / adjustment / precomp) or
+//    is nested in a precomp first (text, shape, lottie: the precomp texture is what the effect reads);
 //  - bulgeWarpUV: CPU twin of the WGSL bulge case in engine/renderer.ts applyWarpEffect. Params
 //    [amount, centreX, centreY, radius]: centre in texture UV (0..1), radius as a fraction of the texture
 //    height. radius <= 0 (an old 1-param bulge) = the original centred bulge (centre 0.5, radius 0.5).
@@ -42,10 +42,10 @@ export function parseAgentEffects(raw: unknown): LayerEffect[] {
 
 export type LayerEffectsRoute = 'direct' | 'wrap';
 
-/** Image / adjustment / precomp layers carry the stack; text, shape, video and lottie are nested first. */
+/** Image / video (B91) / adjustment / precomp layers carry the stack; text, shape and lottie are nested first. */
 export function layerEffectsRoute(type: Layer['type']): LayerEffectsRoute | null {
-  if (type === 'image' || type === 'adjustment' || type === 'precomp') return 'direct';
-  if (type === 'text' || type === 'shape' || type === 'video' || type === 'lottieIcon') return 'wrap';
+  if (type === 'image' || type === 'video' || type === 'adjustment' || type === 'precomp') return 'direct';
+  if (type === 'text' || type === 'shape' || type === 'lottieIcon') return 'wrap';
   return null;
 }
 

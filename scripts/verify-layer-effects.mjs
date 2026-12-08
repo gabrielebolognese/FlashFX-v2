@@ -56,9 +56,9 @@ try {
     assert.throws(() => parseAgentEffects([{ effect: 'bulge', params: ['x'] }]), /must be numbers/);
     assert.throws(() => parseAgentEffects([]), /non-empty/);
   });
-  check('layerEffectsRoute: image / adjustment / precomp direct; text / shape / video / lottie wrapped; group / audio refused', () => {
-    assert.deepEqual(['image', 'adjustment', 'precomp'].map(layerEffectsRoute), ['direct', 'direct', 'direct']);
-    assert.deepEqual(['text', 'shape', 'video', 'lottieIcon'].map(layerEffectsRoute), ['wrap', 'wrap', 'wrap', 'wrap']);
+  check('layerEffectsRoute: image / video (B91) / adjustment / precomp direct; text / shape / lottie wrapped; group / audio refused', () => {
+    assert.deepEqual(['image', 'video', 'adjustment', 'precomp'].map(layerEffectsRoute), ['direct', 'direct', 'direct', 'direct']);
+    assert.deepEqual(['text', 'shape', 'lottieIcon'].map(layerEffectsRoute), ['wrap', 'wrap', 'wrap']);
     assert.deepEqual(['group', 'audio', 'camera'].map(layerEffectsRoute), [null, null, null]);
   });
 

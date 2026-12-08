@@ -62,6 +62,7 @@ import { buildPixelSparkle } from '../animation-templates/pixelSparkle';
 import { isPixelBlockOrder } from '../core/pixelBlocks';
 import { layerEffectsRoute, parseAgentEffects } from '../core/effects/layerEffects';
 import { LIQUID_DRIP_DEFAULTS } from '../core/effects/liquidDrip';
+import { SHOCKWAVE_DEFAULTS, shockwaveParamsPx } from '../core/effects/impactEffects';
 import { normalizeTextCounter, counterTextAt } from '../core/textCounter';
 import { normalizeTextStyleKeys } from '../core/textStyleKeys';
 import { EASINGS } from '../core/easings';
@@ -1834,6 +1835,77 @@ const HELPERS: Record<AgentHelperMethod, (...args: unknown[]) => unknown> = {
     };
   },
 
+  // ----- B91 shockwave ring (core/effects/impactEffects.ts): one effect + keyed radius / amplitude / lift -----
+  shockwave: (layerId, options) => {
+    const layer = requireLayer(layerId);
+    if (layer.type !== 'adjustment' && layer.type !== 'image' && layer.type !== 'video' && layer.type !== 'precomp') {
+      throw new Error(`layer "${String(layerId)}" is a ${layer.type}: a shockwave runs on an adjustment layer (the whole frame below it, recommended: editor.addAdjustmentLayer), or directly on an image, video or precomp layer`);
+    }
+    const o = options === undefined || options === null ? {} : pbObject(options, 'options');
+    const known = new Set(['startFrame', 'durationFrames', 'centre', 'center', 'radius', 'width', 'amplitude', 'chroma', 'lift', 'ease', 'fade']);
+    const unknown = Object.keys(o).filter((k) => !known.has(k));
+    if (unknown.length) throw new Error(`unknown option(s) ${unknown.join(', ')}; options are ${[...known].join(', ')}`);
+    const startFrame = pbNum(o.startFrame, 'options.startFrame');
+    const durationFrames = pbNum(o.durationFrames, 'options.durationFrames');
+    if (durationFrames <= 0) throw new Error('"options.durationFrames" must be > 0 (frames the ring takes to reach its radius)');
+    const ed = useEditorStore.getState();
+    const W = ed.composition.settings.width, H = ed.composition.settings.height;
+    const centreRaw = o.centre ?? o.center;
+    const centre = centreRaw === undefined || centreRaw === null ? [W / 2, H / 2] : centreRaw;
+    if (!Array.isArray(centre) || centre.length !== 2 || centre.some((v) => typeof v !== 'number' || !Number.isFinite(v))) throw new Error('"options.centre" must be [x, y] in comp px');
+    const radius = pbOptNum(o.radius, 'options.radius') ?? 0.75 * Math.max(W, H);
+    const width = pbOptNum(o.width, 'options.width') ?? 0.06 * H;
+    const amplitude = pbOptNum(o.amplitude, 'options.amplitude') ?? 0.03 * H;
+    const chroma = pbOptNum(o.chroma, 'options.chroma') ?? SHOCKWAVE_DEFAULTS[5];
+    const lift = pbOptNum(o.lift, 'options.lift') ?? 0;
+    if (radius <= 0 || width <= 0) throw new Error('"options.radius" and "options.width" must be > 0 (comp px)');
+    const ease = o.ease === undefined ? 'cubicOut' : o.ease;
+    const easeErr = easeSpecError(ease);
+    if (easeErr) throw new Error(`options.ease: ${easeErr}`);
+    const fade = o.fade !== false;
+    // The layer's drawn box at startFrame: the shockwave works in its texture UV (lengths in box heights).
+    let boxW = W, boxH = H, centrePx: [number, number] = [centre[0] as number, centre[1] as number];
+    if (layer.type !== 'adjustment') {
+      const probe = { ...layer, visible: true, inPoint: Math.min(layer.inPoint, startFrame), outPoint: Math.max(layer.outPoint, startFrame + 1) } as Layer;
+      const comp = { ...ed.composition, layers: ed.composition.layers.map((l) => (l.id === layer.id ? probe : l)) };
+      const r = resolveFrame(comp, startFrame, { getComposition: ed.getComposition }).layers.find((l) => l.id === layer.id);
+      const src = r?.image ? [r.image.sourceWidth, r.image.sourceHeight] : r?.video ? [r.video.sourceWidth, r.video.sourceHeight] : r?.precomp ? [r.precomp.width, r.precomp.height] : null;
+      if (!r || !src) throw new Error(`layer "${layer.name}" draws nothing at frame ${startFrame}`);
+      const t = r.transform;
+      boxW = Math.abs(src[0] * t.scaleX); boxH = Math.abs(src[1] * t.scaleY);
+      if (boxW < 1 || boxH < 1) throw new Error(`layer "${layer.name}" is scaled to nothing at frame ${startFrame}`);
+      // Inverse of the image shader's placement (worldPos = R(rotation)(local - anchor) + anchor + position).
+      const rot = -t.rotation * (Math.PI / 180);
+      const rx = centrePx[0] - t.anchorX - t.positionX, ry = centrePx[1] - t.anchorY - t.positionY;
+      const lx = rx * Math.cos(rot) - ry * Math.sin(rot) + t.anchorX, ly = rx * Math.sin(rot) + ry * Math.cos(rot) + t.anchorY;
+      centrePx = [lx + boxW / 2, ly + boxH / 2];
+    }
+    const params = shockwaveParamsPx({ amplitudePx: amplitude, centrePx, radiusPx: 0, widthPx: width, chroma, lift }, boxW, boxH);
+    const type = EFFECT_TYPE.shockwave;
+    const endFrame = startFrame + durationFrames;
+    // The ring starts at radius -width (entirely inside the centre: invisible, no pop) and grows to `radius`.
+    const radiusKeys = buildKeyframesFromSpecs([{ frame: startFrame, value: -width / boxH, ease: ease as KeyframeEaseSpec }, { frame: endFrame, value: radius / boxH }], { expected: 'number' });
+    const target = requireLayer(layer.id);
+    const existing = 'effects' in target && Array.isArray(target.effects) ? target.effects.filter((e) => e.type !== type) : [];
+    const anim = (target as { animProps?: LayerAnimProps }).animProps ?? {};
+    const effectParams = { ...(anim.effectParams ?? {}) };
+    for (let i = 0; i < 7; i++) delete effectParams[`${type}_${i}`];
+    const track = (i: number, kfs: ReturnType<typeof buildKeyframesFromSpecs>) => { effectParams[`${type}_${i}`] = { id: uid(), name: `Effect ${type} param ${i}`, valueType: 'number', defaultValue: params[i], keyframes: kfs }; };
+    track(3, radiusKeys);
+    const keyPaths: Record<string, string> = { radius: `effect.${type}.3` };
+    if (fade) {
+      track(0, buildKeyframesFromSpecs([{ frame: startFrame, value: params[0], ease: 'quadIn' }, { frame: endFrame, value: 0 }], { expected: 'number' }));
+      keyPaths.amplitude = `effect.${type}.0`;
+      if (lift > 0) {
+        track(6, buildKeyframesFromSpecs([{ frame: startFrame, value: lift, ease: 'quadIn' }, { frame: endFrame, value: 0 }], { expected: 'number' }));
+        keyPaths.lift = `effect.${type}.6`;
+      }
+    }
+    const next = { ...target, effects: [...existing, { type, enabled: true, params }], animProps: { ...anim, effectParams } } as Layer;
+    useEditorStore.getState().applyLayerEdits('Shockwave', { update: [next] });
+    return { layerId: layer.id, effectType: type, params, keyPaths, box: { width: boxW, height: boxH }, endFrame };
+  },
+
   // ----- B61 liquid drip / melt (core/effects/liquidDrip.ts), through the B57 precomp wrap -----
   liquidDrip: (layerId, options) => {
     const layer = requireLayer(layerId);
@@ -1852,10 +1924,11 @@ const HELPERS: Record<AgentHelperMethod, (...args: unknown[]) => unknown> = {
     const ease = o.ease === undefined ? [0.376, 0.12, 0.234, 0.97] : o.ease;
     const easeErr = easeSpecError(ease);
     if (easeErr) throw new Error(`options.ease: ${easeErr}`);
-    // Wrap first (text / shape / video / lottie go into a comp-sized precomp, B57) so the drip can run anywhere in the frame.
+    // Wrap first (text / shape / video / lottie go into a comp-sized precomp, B57) so the drip can run anywhere in the
+    // frame (a video takes effects directly since B91, but its drips must still be able to leave the clip's box).
     const ed = useEditorStore.getState();
     let targetId = layer.id;
-    if (route === 'wrap') {
+    if (route === 'wrap' || layer.type === 'video') {
       ed._setSelection({ selectedIds: [layer.id], activeId: layer.id, selectedKeyframes: [], selectedCurvePoints: [] });
       ed.precomposeSelection();
       const after = useEditorStore.getState();
@@ -1896,7 +1969,7 @@ const HELPERS: Record<AgentHelperMethod, (...args: unknown[]) => unknown> = {
     useEditorStore.getState().applyLayerEdits('Liquid drip', { update: [next] });
     return {
       layerId: targetId,
-      wrapped: route === 'wrap',
+      wrapped: targetId !== layer.id,
       effectType: type,
       params,
       keyPath: `effect.${type}.0`,

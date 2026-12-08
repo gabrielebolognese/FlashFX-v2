@@ -24,6 +24,7 @@ npm run gpu:prompt-box # B82: agent.addPromptBox r10 S11 dark box + S7 light car
 npm run gpu:shape-contours # B83: SVG / layer morph poses, holes + islands morph, even-odd contour fill (outlined "i" keeps its dot), undo, save / load - render_frame pixels via the MCP (local)
 npm run gpu:liquid-text # B61: liquid drip / melt == its CPU twin (core/effects/liquidDrip.ts), floor flow, length 0 identity, save / load (precomp background stays transparent) via the MCP (local)
 npm run gpu:blend      # B90: content-layer Add / Screen / Multiply on every layer class == the CPU twin (core/effects/blendModes.ts), multipass, Normal byte-identical vs the pinned pre-batch renderer, Inspector + agent action (local)
+npm run gpu:impact-effects # B91: video effect stack + filters, shockwave / halation / upscale / split tone / grain v2 == their CPU twins (core/effects/impactEffects.ts), spin blur + keyed centre, keyed filters, video without effects byte-identical vs the pinned pre-batch renderer, Filters tab on video + agent.shockwave (local)
 npm run gpu:bridge     # FlashFX Link e2e (local, needs Chrome): VITE_FFX_LINK=1 build + real tab paired over loopback, recipe build, MP4 + .ffx, round trip, security
 npm run verify:mcp-link # FlashFX Link without a browser (CI): protocol, RFC 6455 codec, Origin/Host/token checks, access gate, packaged server over stdio
 npm run mcp:package    # Build packages/flashfx-mcp (one-file server bundle + recipes + skill + flashfx.mcpb for Claude Desktop)
