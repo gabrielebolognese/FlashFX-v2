@@ -1,6 +1,5 @@
 import type {
   AnimatableProperty,
-  Keyframe,
   Vec2,
   Vec4,
   ResolvedTransform,
@@ -30,7 +29,6 @@ import type {
   Track,
 } from './types';
 import type { ResolvedMotionBlur, ResolvedShadow, ResolvedBlur, LayerShadow, LayerGlow, LayerBlur, ResolvedGlow, LayerAnimProps, ImageFilters } from './types';
-import type { KeyframeValue } from './keyframeValue';
 import { measureText, getTextLayout, measureAdvance, TEXT_POINT_PADDING } from '../engine/textAtlas';
 import { mapLinesToContent, lineStartX } from './textGlyphLayout';
 import { accumulateGlyphDeltas, trackingShifts, type GlyphDelta, type ResolvedTextAnimator } from './textAnimator';
@@ -73,9 +71,7 @@ import { sampleBakedFrame } from '../physics/bake';
 import { computeLayout, computeGridLayout } from '../layout/engine';
 import type { ChildMeasurement } from '../layout/engine';
 import { computeContainerLayout } from '../layout/containerEngine';
-import { easeSegment, segmentProgress } from './keyframeEase';
-import { positionOnSegment } from './positionPath';
-import { evalScalarKeyframes, findSegmentIndex } from './separateDimensions';
+import { asPropValue, evaluateKeyframed } from './keyframeEval';
 import { effectiveShutterAngle, shutterPhaseFraction, motionBlurBetween } from './shutter';
 import { linearSourceSeconds, sourceFrameFromSeconds, frameBlendSplit } from './timeRemap';
 import { applyResolvedModifiers, evalPathKeyframes, repeaterTransforms, type ResolvedShapeModifier, type RepeaterCopy } from './shapeModifiers';
@@ -219,82 +215,15 @@ function tryExpression(prop: AnimatableProperty, keyframedValue: number | Vec2):
 }
 
 
-// A number / vec2 AnimatableProperty only ever holds number / vec2 keyframes; colour (vec4) keyframes
-// live on AnimatableColor tracks (core/animProps.ts). This narrows the widened Keyframe value type
-// without a cast (a stray vec4 would read as its first two components).
-function asPropValue(v: KeyframeValue): number | Vec2 {
-  if (typeof v === 'number' || v.length === 2) return v;
-  return [v[0], v[1]];
-}
-
 function clamp(v: number, min: number, max: number): number {
   return v < min ? min : v > max ? max : v;
 }
 
-// Per-segment temporal easing lives in ONE place (core/keyframeEase) so the renderer and the graph
-// editor can never disagree on a curve. A bezier segment reads prev.handleOut + next.handleIn (AE
-// convention); a named `easing` (elastic/bounce/back/…) overrides the handles.
-function interpolateValue(
-  from: number,
-  to: number,
-  t: number,
-  prevKf: Keyframe,
-  nextKf: Keyframe
-): number {
-  return easeSegment(from, to, t, prevKf, nextKf);
-}
-
+// The keyframed curve (easing, spatial tangents, separate dimensions) is core/keyframeEval.ts, a pure
+// leaf shared with the keyframe assistants; the expression applies on top of it here.
 export function evaluateProperty(prop: AnimatableProperty, frame: number): number | Vec2 {
   if (!prop) return 0;
-  // Separate Dimensions: X and Y each evaluate from their own scalar keyframe list. Centralised here
-  // so every caller (inspector, overlays, snapping, renderer) gets the separated position for free.
-  if (prop.valueType === 'vec2' && prop.separated) {
-    const def = prop.defaultValue as Vec2;
-    const sep: Vec2 = [evalScalarKeyframes(prop.keyframesX, def[0], frame), evalScalarKeyframes(prop.keyframesY, def[1], frame)];
-    return tryExpression(prop, sep);
-  }
-  const { keyframes, defaultValue } = prop;
-
-  let keyframedValue: number | Vec2;
-
-  if (keyframes.length === 0) {
-    keyframedValue = defaultValue;
-  } else if (keyframes.length === 1) {
-    keyframedValue = frame < keyframes[0].frame ? defaultValue : asPropValue(keyframes[0].value);
-  } else if (frame <= keyframes[0].frame) {
-    keyframedValue = asPropValue(keyframes[0].value);
-  } else if (frame >= keyframes[keyframes.length - 1].frame) {
-    keyframedValue = asPropValue(keyframes[keyframes.length - 1].value);
-  } else {
-    // Binary search for the containing segment (byte-identical to the old linear first-match scan);
-    // O(log n) matters on densely-keyed properties on long timelines.
-    const segIdx = findSegmentIndex(keyframes, frame);
-    const prevKf = keyframes[segIdx];
-    const nextKf = keyframes[segIdx + 1];
-
-    const duration = nextKf.frame - prevKf.frame;
-    const t = duration === 0 ? 0 : clamp((frame - prevKf.frame) / duration, 0, 1);
-
-    if (prop.valueType === 'vec2') {
-      const fromVec = prevKf.value as Vec2;
-      const toVec = nextKf.value as Vec2;
-      if (prevKf.spatialOut || nextKf.spatialIn) {
-        // Spatial motion path: the two components share one arc-length-parameterized bezier through
-        // space, driven by the segment's temporal progress. Only position keyframes carry spatial
-        // tangents, so every other vec2 property still takes the straight-line branch below.
-        keyframedValue = positionOnSegment(fromVec, toVec, prevKf.spatialOut, nextKf.spatialIn, segmentProgress(t, prevKf, nextKf));
-      } else {
-        keyframedValue = [
-          interpolateValue(fromVec[0], toVec[0], t, prevKf, nextKf),
-          interpolateValue(fromVec[1], toVec[1], t, prevKf, nextKf),
-        ];
-      }
-    } else {
-      keyframedValue = interpolateValue(prevKf.value as number, nextKf.value as number, t, prevKf, nextKf);
-    }
-  }
-
-  return tryExpression(prop, keyframedValue);
+  return tryExpression(prop, evaluateKeyframed(prop, frame));
 }
 
 export function evaluateNumber(prop: AnimatableProperty, frame: number): number {

@@ -422,6 +422,14 @@ Never leave real motion on linear (the default for `addKeyframe`), except progre
   now `[amount, size px, colour]`. Layer Blur type `spin` (strength = arc degrees) with a keyframable centre
   (`blur.centerX` / `blur.centerY`, comp UV); basic filters keyframe (`filters.exposure` etc.: flash frames).
   Recipe `shockwave-hit` = ring + exposure punch. Params and limits: `docs/IMPACT-TOOLKIT.md`.
+- **Impact Shake (B92).** `editor.applyImpactShake { layerIds, options: { startFrame, preset?, direction?,
+  strength?, durationFrames?, seed?, amplitude?, recoil?, rotation?, scalePunch?, frequency?, halfLife? } }` bakes a
+  recoil kick + decaying X / Y / rotation rattle (+ optional scale punch; a camera punches its zoom) into keyframes on
+  top of the layer's own animation, so motion blur smears it (turn `motionBlur` on). `startFrame` = the hit frame
+  (rest the frame before, back on the original curve at `startFrame + durationFrames`); `direction` = degrees the
+  picture kicks (180 = right to left, the default). Presets light / medium / heavy (0.4 / 0.6 / 0.9 s). Shake the
+  footage, a precomp, the parent null of a shot or the camera; not a layer on a motion path (shake its parent).
+  Recipe `impact-shake`. Details: `docs/IMPACT-TOOLKIT.md`.
 - **Effects on text and shapes (B57).** `agent.applyLayerEffects { layerId, effects: [{ effect, params? }], mode? }`
   puts an effect stack on any visual layer. A text / shape layer is first nested in a precomp
   (it stays editable inside: `editor.enterPrecomp { compositionId }`), and the stack runs on the precomp

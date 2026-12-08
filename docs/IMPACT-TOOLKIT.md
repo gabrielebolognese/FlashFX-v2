@@ -133,3 +133,71 @@ and `npm run gpu:impact-effects` (34 headless WebGPU checks: every effect == its
 video and adjustment layers; video without effects, existing effects, gaussian / radial blur and adjustment
 layers byte-identical to the pre-batch renderer; spin vs radial blur behaviour; the Filters tab on a video and
 `agent.shockwave`).
+
+## Impact Shake: recoil kick + decaying rattle (B92)
+
+**What.** A keyframe assistant for hits, shots and landings. On the hit frame the picture kicks in one direction
+(the recoil), then rattles on X and Y (independent seeded streams that always swing back and forth) with a
+little rotation, halving every half-life, and settles exactly back onto the layer's own animation. An optional
+scale punch rides the kick (on a camera: a zoom punch). The shake is BAKED into ordinary keyframes, additively on
+top of the keys the layer already has, so the layer's motion blur smears it (an expression `wiggle` is not seen
+by motion blur). Seeded (house `mulberry32`) and frame-pure: the same options give the same keys.
+
+**Timing.** `startFrame` is the hit frame. The layer is at rest on the frame before (a rest key), fully kicked on
+`startFrame`, and back on its own curve at `startFrame + durationFrames` (the envelope is forced to exactly 0
+there, so nothing is left over).
+
+**Presets** (amplitude and recoil scale with the comp's shorter side; values at 1080):
+
+| preset | length | rattle | kick | rotation | scale punch | frequency | half-life |
+|---|---|---|---|---|---|---|---|
+| light | 0.4 s | 6.5 px | 8.6 px | 0.25 deg | none | 16 Hz | 0.08 s |
+| medium | 0.6 s | 13 px | 22 px | 0.6 deg | +2% | 14 Hz | 0.12 s |
+| heavy | 0.9 s | 24 px | 43 px | 1.4 deg | +5% | 12 Hz | 0.18 s |
+
+**Where.** Select a layer > Inspector > **Animate** tab > **Impact Shake**: put the playhead on the hit frame,
+pick Light / Medium / Heavy, set Strength, Kick direction (the arrow shows where the picture goes), Length in
+frames and a seed (the dice button gives another rattle of the same size), then **Apply Impact Shake at frame N**.
+With several layers selected they all shake identically (one rigid hit). A camera has no Animate tab: the section
+sits in its Inspector panel under the 3D view. One undo step.
+
+**Agent.**
+- `editor.applyImpactShake { layerIds, options: { startFrame, preset?, durationFrames?, amplitude?, frequency?,
+  halfLife?, rotation?, scalePunch?, recoil?, direction?, strength?, seed? } }`. `layerIds: []` = the selection.
+  Units: amplitude / recoil comp px, frequency Hz (max fps / 2), halfLife and durationFrames frames, rotation
+  degrees, scalePunch a fraction (0.04 = +4%), direction degrees the picture moves (0 right, 90 down, 180 left =
+  default, 270 up), strength multiplies amplitude / recoil / rotation / scalePunch. Every option not given comes
+  from the preset (default medium). Returns `{ startFrame, restFrame, endFrame, durationFrames, params, layers:
+  [{ layerId, channels }], skipped: [{ layerId, reason }], notes }`.
+- Turn on the layer's motion blur for the smear: `editor.updateLayerProperty { layerId, path: "motionBlur",
+  value: true }` (the recipe does it).
+- Feature id `keyframes.impact-shake`. Recipe `impact-shake` (`mcp/recipes/impact-shake.json`): motion blur on +
+  the shake on any layer from the recipe's start frame. Pair with `shockwave-hit` and `light-flash` on the same
+  frame for a full impact.
+
+**Targets.** Any visual layer: video, image, text, shape, precomp, a group / null that parents the shot (a
+"camera null": everything hanging on it shakes), and a camera layer (its eye moves the opposite way so the
+PICTURE kicks in `direction`; the scale punch drives its zoom). Audio, adjustment (no spatial transform) and
+locked layers are skipped and listed in `skipped`.
+
+**How it keys.** One linear key per frame from `startFrame - 1` to `startFrame + durationFrames` holding the
+layer's own curve (`core/keyframeEval.ts`, the exact curve the renderer draws) plus the shake. Keys outside are
+untouched and the boundary keys keep their outer sides, so the animation before and after the window is unchanged.
+Where the window cuts an eased / bezier / spring / curved-path segment, that whole segment is resampled per frame
+(exact on every frame, linear between frames); a linear or hold segment is split exactly. Separate-dimension
+positions get keys on each axis.
+
+**Limits.**
+- A layer whose position follows a motion path ignores its position keys: the shake's position part does nothing
+  there (rotation / scale still apply). Shake a parent null or the camera instead; the result's `notes` says so.
+- Inside the window the curve is resampled per frame, so a hold that jumps inside the window becomes a 1-frame
+  ramp, and the old keys inside it are replaced by the baked ones (undo restores them).
+- Re-applying on the same frames shakes the already-shaken curve (it adds up); undo first to re-roll a shake.
+- Expressions on the shaken property still apply on top of the keys.
+
+**Proof.** Pure engine `src/core/impactShake.ts`; `npm run verify:impact-shake` (26 checks: presets and clamps,
+the decay envelope bound, determinism and frame purity, independent X / Y / rotation streams, one zero crossing
+per half cycle, the kick direction for 200 seeds, additive exactness outside the window on linear / hold / bezier
+/ named-ease / curved-path / separated / 0- and 1-key curves (also between frames), bit-identical rest from the
+end frame on, camera inversion + zoom punch, skipped layer types). No renderer change: the keys render through
+the existing transform and motion-blur pipeline.

@@ -4,6 +4,7 @@ import { useEditorStore } from '../../store/editor';
 import { useTimelineStore } from '../../store/timeline';
 import { getPresetsByCategory, PRESET_CATEGORIES } from '../../core/animationPresets';
 import type { MotionPrinciple } from '../../store/editor';
+import { ImpactShakeSection } from './ImpactShakeSection';
 
 const PRINCIPLES: { id: MotionPrinciple; label: string; desc: string }[] = [
   { id: 'anticipation', label: 'Anticipation', desc: 'A windup opposite the first move' },
@@ -133,6 +134,9 @@ export function AnimatePanel({ layerId }: { layerId: string }) {
           ))}
         </div>
       </div>
+
+      {/* Impact Shake (B92): decaying recoil shake baked to keys from the playhead */}
+      <ImpactShakeSection layerIds={targetIds} />
 
       {/* Secondary motion: bake this layer to trail another layer's motion with a spring lag */}
       <div className="border-b border-[#13182370] px-3 py-3">

@@ -49,6 +49,7 @@ import {
   type TangentMode,
 } from '../core/keyframeOps';
 import { smoothSelected, wiggleSelected, exponentialScaleSelected } from '../core/keyframeAssistants';
+import { resolveImpactShake, applyImpactShakeToLayer, type ImpactShakeOptions, type ResolvedImpactShake } from '../core/impactShake';
 import { cloneValue } from '../core/keyframeValue';
 import { buildKeyframesFromSpecs, canonicalEase, easeSpecError, CSS_EASES, type KeyframeSpec, type KeyframeEaseSpec, type ValueShape } from '../core/keyframeSpecs';
 import { planCameraMove, type CameraMoveTarget } from '../core/cameraMove';
@@ -251,6 +252,17 @@ export interface MotionPrincipleOptions { amount?: number; ease?: OvershootEase;
 /** Secondary-motion (follow-lag) controls, both 0..1: `lag` = how far the child trails, `bounce` = how
  *  much it overshoots before settling (0 = critically damped). */
 export interface SecondaryMotionParams { lag?: number; bounce?: number }
+/** B92 - what editor.applyImpactShake keyed. */
+export interface ImpactShakeResult {
+  startFrame: number;
+  restFrame: number;
+  endFrame: number;
+  durationFrames: number;
+  params: Omit<ResolvedImpactShake, 'startFrame' | 'restFrame' | 'endFrame' | 'durationFrames'>;
+  layers: { layerId: string; channels: string[] }[];
+  skipped: { layerId: string; reason: string }[];
+  notes: string[];
+}
 
 const TRANSFORM_PROP_PATHS = ['transform.position', 'transform.scale', 'transform.rotation', 'transform.opacity'];
 
@@ -796,6 +808,11 @@ interface EditorState {
   /** Secondary motion: bake `childId`'s position (+ rotation, if the followed layer rotates) so it trails
    *  `parentId`'s animated motion with a spring-damped lag. One undoable command. */
   applySecondaryMotion: (childId: string, parentId: string, opts?: SecondaryMotionParams) => void;
+  /** B92 - Impact Shake: bake a decaying, directional recoil shake (position noise + kick, rotation,
+   *  optional scale / camera-zoom punch) into ordinary keyframes on top of each layer's existing animation,
+   *  from the hit frame `options.startFrame` back to rest. Empty `layerIds` = the selection. One undo step.
+   *  Returns what was keyed (null when nothing could be applied). */
+  applyImpactShake: (layerIds: string[], options: ImpactShakeOptions) => ImpactShakeResult | null;
   setCompositionSetting: (key: string, value: number) => void;
   /** M14 - resize the composition frame and reflow every top-level layer per its constraints (one undo). */
   setCompositionSize: (width: number, height: number) => void;
@@ -5519,6 +5536,44 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       execute: () => { set({ composition: newComp }); },
       undo: () => { set({ composition: oldComp }); },
     });
+  },
+
+  applyImpactShake: (layerIds, options) => {
+    const state = get();
+    const ids = layerIds && layerIds.length ? layerIds
+      : state.selection.selectedIds.length ? state.selection.selectedIds
+      : state.selection.activeId ? [state.selection.activeId] : [];
+    if (ids.length === 0) return null;
+    const oldComp = state.composition;
+    const { frameRate, width, height } = oldComp.settings;
+    const r = resolveImpactShake(options, { fps: frameRate, compWidth: width, compHeight: height });
+    if (!r) return null;
+    const idSet = new Set(ids);
+    const done: { layerId: string; channels: string[] }[] = [];
+    const skipped: { layerId: string; reason: string }[] = [];
+    const notes: string[] = [];
+    for (const id of ids) if (!oldComp.layers.some((l) => l.id === id)) skipped.push({ layerId: id, reason: 'no such layer' });
+    const newLayers = oldComp.layers.map((l) => {
+      if (!idSet.has(l.id)) return l;
+      if (l.locked) { skipped.push({ layerId: l.id, reason: 'layer is locked' }); return l; }
+      const res = applyImpactShakeToLayer(l, r);
+      if (res.skipped) { skipped.push({ layerId: l.id, reason: res.skipped }); return l; }
+      done.push({ layerId: l.id, channels: res.channels });
+      if (res.channels.includes('transform.position') && (oldComp.motionPaths ?? []).some((p) => p.layerId === l.id && p.nodes.length >= 2)) {
+        notes.push(`${l.name}: its position follows a motion path, which overrides position keys; shake a parent null or the camera instead (rotation / scale keys still apply)`);
+      }
+      return res.layer;
+    });
+    const { startFrame, restFrame, endFrame, durationFrames, ...params } = r;
+    const result: ImpactShakeResult = { startFrame, restFrame, endFrame, durationFrames, params, layers: done, skipped, notes };
+    if (done.length === 0) return result;
+    const newComp = { ...oldComp, layers: newLayers };
+    exec({
+      label: done.length > 1 ? `Impact Shake (${done.length} layers)` : 'Impact Shake',
+      execute: () => { set({ composition: newComp }); },
+      undo: () => { set({ composition: oldComp }); },
+    });
+    return result;
   },
 
   setCompositionSetting: (key, value) => {

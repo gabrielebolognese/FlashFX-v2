@@ -57,6 +57,7 @@ import { GenerativePatternPanel } from './GenerativePatternPanel';
 import { Camera3DView } from './Camera3DView';
 import { ClonerInspector } from './ClonerInspector';
 import { AnimatePanel } from './AnimatePanel';
+import { ImpactShakeSection } from './ImpactShakeSection';
 import { ShapeMaterialPanel } from './ShapeMaterialPanel';
 import { ShapePatternFillPanel } from './ShapePatternFillPanel';
 import { LayoutParamsPanel, ChildLayoutOverridePanel } from './LayoutPanel';
@@ -449,6 +450,8 @@ function InspectorTabContent({ tab, layer }: { tab: InspectorTab; layer: Layer }
           <StringInput label="Name" value={layer.name} onChange={(v) => updateLayerProperty(layer.id, 'name', v)} />
         </div>
         <Camera3DView layer={layer as CameraLayer} />
+        {/* B92: a camera has no Animate tab, so its Impact Shake lives here (the picture kicks, the zoom punches). */}
+        <ImpactShakeSection layerIds={[layer.id]} />
       </>
     );
   }
