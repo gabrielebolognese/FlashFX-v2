@@ -1,0 +1,47 @@
+{
+  "id": "silhouette-cutout",
+  "name": "Silhouette cutout / portal (AI person matte on a clip)",
+  "category": "transition",
+  "description": "Cut the person out of a video clip with a baked AI silhouette matte (agent.createSilhouetteMatte: an ML model segments every source frame the clip shows, smoothed in time, snapped to the footage edges, encoded as a luma matte video frame-aligned with the clip). Without reveal: the clip keeps only the person (or everything but the person with invert), so whatever is below shows around them (the creator pops out over a divider, a title behind the subject). With reveal: the clip stays whole and the REVEAL layer shows only inside the person's silhouette (the portal: a 3D scene, a texture or another shot filling the figure). Slow: the bake takes about 1 to 4 s per source frame (the model downloads on first use). The matte follows the clip's timing as it is now: set speed / trims / Time Remap before applying.",
+  "source": [
+    "Impact track brief (Dec 2026): a silhouette matte that opens like a portal into a 3D world (B97)",
+    "r09 f256-296: the creator pops out over a divider (the B79 ask, superseded by B97)"
+  ],
+  "taste": [
+    "TASTE.md 10 Transitions"
+  ],
+  "params": {
+    "layerId": { "type": "layerId", "description": "The video clip with the person." },
+    "reveal": { "type": "layerId", "default": "", "description": "Optional layer shown only inside the person's silhouette (the portal). Empty = cut the person out of the clip itself." },
+    "model": { "type": "enum", "enum": ["person", "portrait"], "default": "person", "description": "person (ormbg: full figures, default) or portrait (MODNet: small and fast, best on head-and-shoulders framing)." },
+    "invert": { "type": "boolean", "default": false, "description": "Everything but the person instead (a hole in the shape of the person)." },
+    "choke": { "type": "number", "default": 0, "min": -20, "max": 20, "description": "Output px: positive shrinks the silhouette, negative grows it." },
+    "feather": { "type": "number", "default": 1, "min": 0, "max": 20, "description": "Output px of edge softening." },
+    "smoothing": { "type": "integer", "default": 2, "min": 0, "max": 4, "description": "Temporal smoothing radius in source frames (against edge flicker)." }
+  },
+  "length30": "1",
+  "checkFrames30": ["0"],
+  "clip": false,
+  "lets": {},
+  "steps": [
+    {
+      "id": "cut",
+      "when": "reveal == ''",
+      "action": "agent.createSilhouetteMatte",
+      "args": { "layerId": "{{layerId}}", "options": { "model": "{{model}}", "invert": "{{invert}}", "choke": "{{choke}}", "feather": "{{feather}}", "smoothing": "{{smoothing}}" } }
+    },
+    {
+      "id": "portal",
+      "when": "reveal != ''",
+      "action": "agent.createSilhouetteMatte",
+      "args": { "layerId": "{{layerId}}", "options": { "model": "{{model}}", "apply": "layer", "choke": "{{choke}}", "feather": "{{feather}}", "smoothing": "{{smoothing}}" } }
+    },
+    {
+      "when": "reveal != ''",
+      "action": "editor.setTrackMatte",
+      "args": { "layerId": "{{reveal}}", "mode": "{{invert ? 'lumaInv' : 'luma'}}", "matteLayerId": "{{@portal.result.layerId}}" }
+    }
+  ],
+  "returns": { "layerId": "{{layerId}}" },
+  "example": { "params": { "layerId": "clip_1", "model": "person" }, "startFrame": 0 }
+}

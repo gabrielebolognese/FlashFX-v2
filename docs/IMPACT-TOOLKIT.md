@@ -582,3 +582,110 @@ a scene AND B95 scenes without kit pieces (default, transparent pane, the humano
 pinned pre-batch renderer + mesh pass (`d32e4b0`); the Inspector Kit panel (+ Humanoid, Aim, + Rifle into the hand,
 Shot at playhead, + Text) and the new agent actions through the whitelist (bad kind / font refused). A 484-item impact
 (4 bursts of 64 rocks + 32 puffs) renders in about 25 ms per frame at 320 x 240, readback included.
+
+## Silhouette matte: AI person matte from a video clip (B97)
+
+**What.** Create Silhouette Matte bakes a person matte for a video layer. An ML model finds the person in every
+source frame the clip shows. The raw masks are then cleaned up in four steps:
+- **Temporal smoothing.** A Gaussian average over neighbouring source frames, motion-guarded: where the footage
+  itself changes at a pixel, its neighbours in time get no weight, so moving edges do not ghost.
+- **Edge refine.** A colour guided filter against the footage snaps the soft model edge onto the real edges.
+- **Levels.** Black / white points harden the edge.
+- **Choke / spread and feather.**
+
+The result is encoded as a **luma matte video asset** (white subject on black, H.264, in the media pool, saved with
+the project and carried by the `.ffx`). The asset is **frame-aligned with the source**: matte frame i = source frame
+i. Frames before the baked range are black, and one closing black frame follows when the range ends early. Because
+of this, the matte layer copies the clip's timing verbatim (in / out, trim, speed, reverse, freeze, Time Remap, the
+source fps), and every comp frame shows the matte of exactly the frame the clip shows.
+
+One click puts the matte layer directly above the clip (same transform, parent, 3D switch, corner pin, motion blur)
+and sets the clip's track matte to luma, as one undo step. The asset also works as a plain layer: white silhouette
+on black for glows, ghost echoes, or a portal shape (blend Screen / Add, or use it as the track matte of another
+layer).
+
+**Models.** Run with transformers.js in a worker: WebGPU, fp16 when the adapter has shader-f16, else WASM. The
+weights download on first use from the Hugging Face hub (or `VITE_MODELS_BASE_URL`) and the browser caches them.
+- `person` (default): `onnx-community/ormbg-ONNX`, Apache-2.0, about 88 MB fp16. An IS-Net model trained on people:
+  full figures, often including what they hold.
+  - FlashFX builds its 1024 x 1024 input itself, with a nearest-neighbour upscale. The repo's processor config does
+    a bilinear upscale, and on low-res footage that turns the mask into a grey ghost of the whole photo; this was
+    checked on the founder clip and the synthetic harness clip.
+- `portrait`: `Xenova/modnet`, Apache-2.0, about 13 MB fp16. Smaller and faster, best on head-and-shoulders framing.
+  On full figures it tends to drop outstretched arms.
+
+A model that cannot load fails with "the segmentation model could not be loaded (...)". FlashFX never makes a
+matte without one. BiRefNet lite (MIT) was evaluated and dropped: on WebGPU its first run needs 17 storage buffers
+in one shader (16 is the common device limit), and on WASM the 1024 px fp32 graph runs out of memory.
+
+**Where.**
+- Select a video layer > Inspector > Video > **Create silhouette matte**.
+- Or right-click the clip > Video > **Create Silhouette Matte**.
+
+The modal offers:
+- The model.
+- The comp frames to cover (default: the whole clip).
+- The refine sliders: smoothing, motion guard, edge refine, choke, feather, black / white levels.
+- The result: Track matte (Invert = everything but the person), Matte layer, or Asset only.
+- Progress, Cancel, and a summary that flags frames where no subject was found.
+
+**Agent.**
+- `agent.createSilhouetteMatte { layerId, options?: { ... } }` takes these options:
+  - `model`: `"person"` | `"portrait"`.
+  - `startFrame` / `endFrame`: comp frames.
+  - `apply`: `"trackMatte"` | `"layer"` | `"none"`.
+  - `invert`.
+  - `smoothing` 0..4 (2), `motionGuard` 0..1 (0.7), `edgeRefine` 0..1 (0.8), `choke` -20..20 px (0), `feather`
+    0..20 px (1), `black` / `white` (0.15 / 0.85).
+  - `maxSize` (1920), `name`.
+- It returns `{ assetId, model, backend, dtype, startFrame, endFrame` (source frames)`, bakedFrames, totalFrames,
+  width, height, meanCoverage, emptyFrames, emptyFrameCount, refine, layerId?, trackMatte? }`.
+- `editor.addSilhouetteMatteLayer { sourceLayerId, matteAssetId, opts?: { mode: "trackMatte" | "layer", invert,
+  name } }` places an existing matte asset again.
+- The MCP gives this action a 60-minute timeout, so it runs as one `run_action`.
+- Recipe `silhouette-cutout`: cut the person out of the clip, or with `reveal` show another layer (a 3D scene, a
+  texture, a shot) only inside the person's silhouette.
+
+**Speed.** On this dev machine's integrated AMD GPU (RDNA 2, WebGPU), `person` segments about 1.7 s per source frame
+and `portrait` about 0.8 s. Refine + encode adds about 0.1 to 0.5 s, and loading the model takes 20 to 40 s per
+session. The founder clip's 181 frames took 8 minutes. It is a bake: render_frame and the export read the finished
+asset, so playback is not slowed down.
+
+**Limits.**
+- At most 1800 source frames per bake. The matte video is at most 1920 px on its long side.
+- Thin parts (a rifle barrel, fingers, loose hair) come out soft or partly missing: that is what the model sees, and
+  edge refine cannot recover what the mask never had. Grow it with a negative choke if needed.
+- The matte layer copies the clip's timing and transform AT BAKE TIME. Moving or re-timing the clip afterwards does
+  not move the matte, so re-time the matte layer the same way or bake again.
+- Frame blending is off on the matte: on a frame-blended clip it shows the frame the clip blends FROM.
+- A clip that already has a track matte gets the new matte directly above it (the old matte layer no longer pairs
+  with it).
+- The model input is the footage as decoded. Effects on the clip are not seen by the model, and the matte does not
+  follow masks or warps on the clip.
+
+**Proof.**
+- Pure core: `src/core/matte/silhouetteMatte.ts`. `npm run verify:matte-bake` (15 checks) covers:
+  - the bake plan (sizes, the frame-aligned asset length, the range, the caps and errors);
+  - the model input builder (nearest on upscale, box on downscale, CHW, mean / std) and the output readings;
+  - boxMean == the brute-force box blur;
+  - temporal smoothing: flicker drops, a moving square does not ghost with the guard and does without it;
+  - the colour guided filter: the jump lands ON a luma edge and on an isoluminant red / green edge; no sharpening
+    without an edge;
+  - levels / choke / spread / feather and the I420 packing;
+  - `toMatteLayer` through the real `resolveFrame`: the matte shows the clip's source frame at every comp frame for
+    1x, 2x trimmed, 0.5x reversed, a 29.97 fps source, a 25 fps source, an eased Time Remap with a freeze and a
+    backwards span, a freeze frame and a frame-blended clip; no frame-mix ghost on the matte.
+- `npm run gpu:matte` (12 checks, local: Chrome + GPU + ffmpeg, network on first run) runs the real ormbg model on
+  a synthetic clip played at 0.5x:
+  - IoU 0.99 with the analytic figure at the source frame the clip shows (about 0.90 at the neighbouring frames);
+  - centroid within 0.5 source px;
+  - the luma composite is 100% footage inside and 100% background outside;
+  - mode `layer` and `invert` work, and undo / redo is one step;
+  - the `.ffx` round trip renders byte-identical;
+  - export_mp4 == render_frame (mean abs diff 0.51 / 255);
+  - a dead model host gives the clear error.
+- Local founder-clip run (outputs never committed), source frames 90-270, `person`, defaults:
+  - no empty frames, mean coverage 9%;
+  - the man is cut out cleanly with the rifle, with a soft barrel tip and a faint ghost of a strap behind his hip;
+  - temporal smoothing 2 vs 0 over frames 150-200: frame-to-frame change in the edge band 12.1 vs 23.9 grey
+    levels, consecutive-frame IoU 0.984 vs 0.968.

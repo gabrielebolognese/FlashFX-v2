@@ -1,7 +1,7 @@
 import {
   ZoomIn, ZoomOut, Maximize, Grid3x3, Magnet, Plus, Square, Circle, Type, Folder,
   Clipboard, Copy, Scissors, Crop, ShieldAlert, Trash2, Pencil, MoveVertical, ArrowUp, ArrowDown,
-  ChevronsUp, ChevronsDown, RotateCcw, Sparkles, Layers, Film, Image, Music,
+  ChevronsUp, ChevronsDown, RotateCcw, Sparkles, Layers, Film, Image, Music, PersonStanding,
   Volume2, VolumeX, Upload, FolderPlus, LayoutGrid, List, Clock, SortAsc,
   RefreshCcw, Play, Pause, SkipForward, SkipBack, Star, Hexagon,
   Eye, EyeOff, Move, Maximize2, Minimize2, Crosshair, Ruler, AlignCenter,
@@ -24,6 +24,7 @@ import { useSettingsStore, getSettingValue } from '../../settings/store';
 import { useCaptionStore } from '../../store/captions';
 import { autoCaptionAudioLayers } from '../../store/autoCaption';
 import { useSilenceStore } from '../../store/silenceStripper';
+import { useSilhouetteMatteStore } from '../../store/silhouetteMatte';
 import { videoDecoderPool } from '../../engine/video/videoDecoderPool';
 import { generateThumbnailSheet } from '../../engine/video/thumbnailSheet';
 import { detectSceneCuts } from '../../engine/video/sceneDetect';
@@ -669,6 +670,8 @@ function buildVideoClipSection(layerId: string, assetId: string): MenuEntry[] {
         // B93: what the clip plays (speed / reverse / remap applied) becomes its own audio asset, placed
         // over the clip; the clip is muted in the same undo step.
         item('extract-audio', 'Extract Audio', () => extractClipAudio(layerId), Music),
+        // B97: an ML person / subject matte baked from the clip, set as its luma track matte (modal: model, range, refine).
+        item('silhouette-matte', 'Create Silhouette Matte', () => useSilhouetteMatteStore.getState().show(layerId), PersonStanding),
         item('freeze-frame-vid', 'Freeze on Playhead', () => ed.freezeVideoOnPlayhead(layerId), Image),
       ],
     },

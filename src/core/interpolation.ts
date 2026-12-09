@@ -883,6 +883,12 @@ function resolveVideoLayer(layer: VideoLayer, frame: number, compositionFrameRat
   };
 }
 
+/** B97: the source frame index a video layer shows at a comp frame (exactly what the resolver draws; a
+ *  frame-blended clip's frame A). Used to find the source range a silhouette matte bake needs. */
+export function videoLayerSourceFrame(layer: VideoLayer, frame: number, compositionFrameRate: number): number {
+  return resolveVideoLayer(layer, frame, compositionFrameRate)?.sourceFrame ?? 0;
+}
+
 // B60: the cloner's per-instance source ids (absent / empty = the single sourceRef layer, as before), the
 // source order ('random' + seed; absent = cycle) and each extra source's scale / rotation / opacity relative
 // to the main source's settled transform (an extra source scaled to 0.5 draws its copies at half the main

@@ -157,8 +157,8 @@ The implementation plan for [`AFTER-EFFECTS-PREMIUM-FEATURES.md`](./AFTER-EFFECT
 | B94 | Impact track: Scene3D layer foundation (real 3D: meshes, lights, orbit camera, scene time) | ✅ (`verify:scene3d-core` 26/26; resolves + persists + agent-drivable, drawn by B95) | **heavy** |
 | B95 | Impact track: Scene3D GPU render (depth + MSAA mesh pass, lighting, premultiplied composite) | ✅ (browser; headless-GPU verified, `gpu:scene3d` 39/39 + `verify:scene3d-render` 17; review fixes: masks + corner pin on a scene; in-app eyeball owed) | **heavy** |
 | B96 | Impact track: Scene3D content kit - low-poly humanoid + pose rig, rifle, casing physics, extruded 3D text, debris, muzzle flash | ✅ (headless-GPU verified, `gpu:scene3d-kit` 23/23 + `verify:scene3d-kit` 25; in-app eyeball owed) | **heavy** |
-| B97 | Impact track: video matting - person silhouette matte bake + one-click track matte (supersedes B79) | ⬜ (browser) ▶ **next** | **heavy** |
-| B98 | Impact track: optical-flow slow motion - dense flow + interpolated-frame bake used by time remap | ⬜ (browser) | **heavy** |
+| B97 | Impact track: video matting - person silhouette matte bake + one-click track matte (supersedes B79) | ✅ (browser; headless-GPU verified, `gpu:matte` 12/12 + `verify:matte-bake` 15; founder clip run local; in-app eyeball owed) | **heavy** |
+| B98 | Impact track: optical-flow slow motion - dense flow + interpolated-frame bake used by time remap | ⬜ (browser) ▶ **next** | **heavy** |
 | B99 | Impact track: point tracker - track a point, bake to keyframes / match-move (supersedes B27-track) | ⬜ (browser) | **heavy** |
 | B100 | Impact track: depth from a single frame + Scene3D depth plane (2.5D parallax) | ⬜ (browser) | **heavy** |
 | B101 | Impact track: fracture / shatter render (supersedes B23-render) | ⬜ (browser) | medium |
@@ -1567,11 +1567,64 @@ Source: the founder's brief (2026-12-08) for a 10 s vertical "impact" video (108
 - **Verification.** `verify:scene3d-kit` 25 checks; `gpu:scene3d-kit` 23 checks (local headless WebGPU: twins worst 1.79/255, p99 at most 1.43/255 over the shooter, a shot, casings in flight, an impact, baked 3D text and soft dust; flash / casing / text-hole / slow-motion pixel semantics; second-device + scrub byte-identical; byte-identical vs `d32e4b0` without kit pieces; Inspector Kit panel + agent actions). Regression `gpu:scene3d`, `verify:scene3d-core` 26, `verify:scene3d-render` 17.
 - **Limits / deferred.** Pieces touch the ground at their centre (settled casings lie exactly flat), no piece-to-mesh collision, no shadows, no motion blur from motion inside the scene (B95), flash light dropped at 8 lights, text needs a bundled font, "instanced" = shared meshes + one draw per piece (no GPU instancing pipeline; 484 pieces ~25 ms per frame at 320 x 240 headless).
 
-## B97 - Video matting (person silhouette) ⬜ (browser)
+## B97 - Video matting (person silhouette) ✅ (browser; headless-GPU verified, in-app eyeball owed)
 - **Delivers:** "Create silhouette matte" for a video layer (supersedes B79): per-frame foreground (person) segmentation over a frame range with the existing ML runtimes (judge quality on the founder clip locally), temporal smoothing against flicker, edge refine / feather / choke, baked into a **luma matte video asset** (encoded with the existing WebCodecs path) that persists in the project and the `.ffx`. One click adds it as a matte layer with matching timing (including the source layer's time remap / clip timing) and sets the track matte; the matte asset is also usable as a plain layer (glow outlines, ghost echoes, a portal shape). Progress + cancel UI, a clear error when the model cannot load, agent action, docs (model id + license).
 - **Depends on:** nothing.
 - **Perf weight:** heavy (inference in a worker / on the GPU; a bake, not live).
 - **Verification:** gates + `verify:matte-bake` (smoothing / refine / encode plan) + a browser harness on a SYNTHETIC clip (moving shape over a busy background, IoU threshold) + a local-only run on the founder clip with IoU / visual notes in the log (commit no outputs).
+
+**Delivered (Dec 2026):**
+- **Pure core** (`src/core/matte/silhouetteMatte.ts`):
+  - the bake plan (sizes, encode settings, the 1800-frame cap);
+  - the model input builder (nearest neighbour on upscale, box on downscale) and the output readings;
+  - motion-guarded temporal smoothing;
+  - a fast colour guided filter (solved on the mask grid, applied with the full-size footage);
+  - levels, choke / spread (core/keying chokeMatte) and feather;
+  - limited-range I420 packing (Y = 16 + 219 x matte, so the matte decodes to exact 0 / 255 grey);
+  - `toMatteLayer`.
+- **Frame alignment.** The matte asset is FRAME-ALIGNED with the source asset: matte frame i = source frame i, black
+  before the range, one closing black frame after it. So the matte layer copies the clip's timing verbatim (in /
+  out, trim, speed, reverse, freeze, Time Remap, source fps / duration / size) and resolves to the same frame index
+  at every comp frame. A shifted copy could land one frame off through float rounding.
+- **Browser** (`src/engine/matte/`):
+  - `matteWorker.ts`: transformers.js, WebGPU fp16 when shader-f16 is available, else WASM.
+  - `segmenterClient.ts`: a model that fails to RUN on WebGPU is retried on WASM in a fresh worker.
+  - `matteBake.ts`, two passes:
+    - Segment: the export reader decodes each frame and draws it upright (container rotation applied) before the
+      worker segments it.
+    - Refine + encode: VideoEncoder + mp4-muxer, then `importVideo`. A failed hardware encode retries in software
+      without segmenting again.
+  - `silhouetteMatteJob.ts`: the clip's source range comes from the real resolver (new
+    `interpolation.videoLayerSourceFrame`).
+- **Store.** `editor.addSilhouetteMatteLayer`: the matte layer goes onto an absolute track directly above the clip
+  (placeMatteAbove) and the clip gets a luma / lumaInv track matte, in one undo step.
+- **UI.** The modal (`ui/panels/silhouette-matte/`) has model, range, refine sliders, result mode, progress, Cancel,
+  errors, and an empty-frame report. It opens from Inspector > Video > Create silhouette matte and from the clip
+  menu > Video > Create Silhouette Matte.
+- **Agent.** `agent.createSilhouetteMatte`, `editor.addSilhouetteMatteLayer`, feature `masks.silhouette-matte`
+  (browser-gated). The MCP gives long actions a 60-minute timeout (run_action, run_actions, recipe steps).
+- **Docs.** Recipe `silhouette-cutout` (cutout or portal), a `docs/IMPACT-TOOLKIT.md` B97 section, a
+  `mcp/AUTHORING.md` pointer.
+- **Models.**
+  - `person` = onnx-community/ormbg-ONNX (Apache-2.0, default). Its input is built by FlashFX: the shipped
+    processor's bilinear upscale ghosts low-res footage, while a nearest upscale is clean.
+  - `portrait` = Xenova/modnet (Apache-2.0).
+  - BiRefNet lite (MIT) was evaluated and dropped: it needs more WebGPU storage buffers than a common device has,
+    and on WASM it runs out of memory.
+- **Verification.**
+  - `verify:matte-bake` 15 checks: the plan, model input, boxMean, smoothing (flicker down, no ghost with the guard),
+    the guided filter on a luma edge and an isoluminant colour edge, refine, I420, and the matte layer through the
+    real `resolveFrame` at every comp frame of 8 timings.
+  - `gpu:matte` 12 checks on a synthetic clip at 0.5x with the real model: IoU 0.99 at the right source frame vs 0.9
+    at its neighbours, centroid within 0.55 px, composite 100% / 100%, layer + invert modes, one-step undo, `.ffx`
+    byte-identical, export == render_frame 0.51 / 255, and the clear error on a dead model host.
+  - Local founder run (nothing committed): frames 90-270 had no empty frames and a clean cutout with the rifle (soft
+    barrel tip, a faint strap ghost); smoothing halves the edge flicker (12.1 vs 23.9 grey levels frame to frame,
+    consecutive IoU 0.984 vs 0.968).
+  - Speed on this machine's integrated RDNA 2 GPU: about 1.7 s per source frame (person), 0.8 s (portrait).
+- **Limits / deferred.** The matte does not follow later edits of the clip (bake again). Thin parts are soft. 1800
+  frames per bake. No GPU (WGSL) work: the matte composites through the existing track-matte path, so no pinned
+  renderer comparison was needed.
 
 ## B98 - Optical-flow slow motion ⬜ (browser)
 - **Delivers:** real frame interpolation: dense optical flow (pyramidal Lucas-Kanade or equivalent, forward + backward, occlusion-aware blend) over decoded frames (GPU compute or a worker), producing an **interpolated high-frame-rate asset for a source range** (e.g. 4x / 8x between source frames N..M), baked once and persisted. A video layer's time remap then samples real in-between frames (a `retimeInterp: 'flowBake'` mode, or automatic when a bake covers the range). `render_frame` and export identical. Whitelist time remap for agents (`agent.setTimeRemap(layerId, keys)` over `setVideoTimeRemap` + `setKeyframes`). Fix the stale "previews as Mix" tooltip; keep the live per-pixel warp as the fallback. Inspector video-section UI, agent action, docs.

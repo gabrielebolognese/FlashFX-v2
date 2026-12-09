@@ -76,6 +76,8 @@ import { normalizeTextTyping, typingFrames, type TypingEase } from '../core/text
 import { planPromptBox, type PromptBoxSpec } from '../animation-templates/promptBox';
 import { pickSourceSlot } from '../cloner/sources';
 import { generateSfxAsset, extractAudioSegmentAsset, renderClipAudioAsset, type GenerateSfxRequest } from '../engine/audio/audioAssets';
+import { runSilhouetteMatte } from '../engine/matte/silhouetteMatteJob';
+import { DEFAULT_MATTE_MODEL, MATTE_MODEL_IDS, isMatteApplyMode, isMatteModelId, type MatteApplyMode, type MatteModelId } from '../core/matte/silhouetteMatte';
 import { placementForHit, isSfxKind, SFX_KINDS } from '../core/audio/sfxSynth';
 import { videoAudioPlan, videoLayerAudioTiming, planSourceSecondsAt } from '../core/audio/videoAudio';
 
@@ -1283,6 +1285,37 @@ const HELPERS: Record<AgentHelperMethod, (...args: unknown[]) => unknown> = {
     if (typeof o.frame !== 'number') return made;
     const layerId = useEditorStore.getState().placeAudioClip(made.assetId, { inPoint: Math.round(o.frame) });
     return { ...made, layerId };
+  },
+
+  createSilhouetteMatte: async (layerId, options) => {
+    // B97: the same job as Inspector > Video > Create silhouette matte (engine/matte/silhouetteMatteJob.ts).
+    const projectId = requireActiveProjectId();
+    if (typeof layerId !== 'string' || !layerId) throw new Error('"layerId" must be a video layer id');
+    if (options !== undefined && options !== null && (typeof options !== 'object' || Array.isArray(options))) throw new Error('"options" must be an object');
+    const o = (options ?? {}) as Record<string, unknown>;
+    const known = ['model', 'startFrame', 'endFrame', 'apply', 'invert', 'smoothing', 'motionGuard', 'edgeRefine', 'choke', 'feather', 'black', 'white', 'maxSize', 'name'];
+    for (const k of Object.keys(o)) if (!known.includes(k)) throw new Error(`unknown option "${k}" (options: ${known.join(', ')})`);
+    for (const k of ['startFrame', 'endFrame', 'smoothing', 'motionGuard', 'edgeRefine', 'choke', 'feather', 'black', 'white', 'maxSize']) {
+      if (o[k] !== undefined && o[k] !== null && (typeof o[k] !== 'number' || !Number.isFinite(o[k] as number))) throw new Error(`"${k}" must be a number`);
+    }
+    if (o.model !== undefined && o.model !== null && !isMatteModelId(o.model)) throw new Error(`"model" must be one of ${MATTE_MODEL_IDS.join(', ')}`);
+    if (o.apply !== undefined && o.apply !== null && !isMatteApplyMode(o.apply)) throw new Error('"apply" must be trackMatte, layer or none');
+    if (o.invert !== undefined && typeof o.invert !== 'boolean') throw new Error('"invert" must be a boolean');
+    if (o.name !== undefined && o.name !== null && typeof o.name !== 'string') throw new Error('"name" must be a string');
+    const layer = useEditorStore.getState().composition.layers.find((l) => l.id === layerId);
+    if (!layer) throw new Error(`no layer "${layerId}" (agent.getState lists layers)`);
+    if (layer.type !== 'video') throw new Error(`"${layer.name}" is a ${layer.type} layer: a silhouette matte needs a video layer`);
+    const num = (k: string): number | undefined => (typeof o[k] === 'number' ? (o[k] as number) : undefined);
+    return runSilhouetteMatte({
+      layerId, projectId,
+      model: (o.model as MatteModelId | undefined) ?? DEFAULT_MATTE_MODEL,
+      refine: { smoothing: num('smoothing'), motionGuard: num('motionGuard'), edgeRefine: num('edgeRefine'), choke: num('choke'), feather: num('feather'), black: num('black'), white: num('white') },
+      compStart: num('startFrame'), compEnd: num('endFrame'),
+      apply: (o.apply as MatteApplyMode | undefined) ?? 'trackMatte',
+      invert: o.invert === true,
+      maxSize: num('maxSize'),
+      name: typeof o.name === 'string' ? o.name : undefined,
+    });
   },
 
   importFont: async (data, fileName, family, weight, style) => {

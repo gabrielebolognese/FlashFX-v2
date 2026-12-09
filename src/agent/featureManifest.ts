@@ -51,6 +51,7 @@ export type AgentHelperMethod =
   | 'importMedia'
   | 'generateSound'
   | 'extractAudio'
+  | 'createSilhouetteMatte'
   | 'importFont'
   | 'seek'
   | 'play'
@@ -735,6 +736,15 @@ export const AGENT_ACTIONS: readonly AgentActionSpec[] = [
     returns: '{ assetId, name, durationSec, layerId?, mutedVideo? }',
     description: 'Extract audio as its own audio asset (B93; before, Extract Audio made a layer pointing at the video and played nothing until its metadata loaded). Target a VIDEO LAYER: the asset is exactly what the clip plays (its speed, reverse and Time Remap applied, like the export), an audio layer is placed over the clip (same in / out, the clip\'s volume) and the clip is muted, in one undo step (muteVideo: false keeps it audible and skips the layer). Target a video / audio ASSET id: the asset\'s sound from startSec to endSec (source seconds, default all of it) becomes a new asset; frame places it as an audio layer starting at that comp frame.',
     params: [{ name: 'target', type: 'string', description: 'a video layer id, or a video / audio asset id' }, { name: 'options', type: '{ startSec?: number; endSec?: number; frame?: number; muteVideo?: boolean }', optional: true }] },
+  { id: 'agent.createSilhouetteMatte', store: 'agent', method: 'createSilhouetteMatte', undoable: true,
+    returns: '{ assetId, name, model, backend, dtype, startFrame, endFrame, bakedFrames, totalFrames, width, height, meanCoverage, emptyFrames, emptyFrameCount, refine, layerId?, trackMatte? }',
+    description: 'Bake a person silhouette matte for a VIDEO LAYER (B97): every source frame the clip shows (or the comp range startFrame..endFrame) is segmented by an ML model in the browser (transformers.js, WebGPU or WASM; the model downloads on first use), smoothed in time against flicker, edge-refined against the footage (guided filter), levelled / choked / feathered, and encoded as a luma matte VIDEO ASSET (white subject on black) that is frame-aligned with the source clip and saved with the project / .ffx. apply "trackMatte" (default): a matte layer with the exact timing of the clip (speed, reverse, Time Remap) and transform goes directly above the clip and becomes its luma track matte (invert: true = lumaInv, everything but the subject), one undo step; "layer": only the aligned matte layer (use it for glows, ghost echoes, a portal shape: blend Screen / Add, or as a track matte of another layer); "none": only the asset. Fails with a clear error when the model cannot load; never fakes a matte. Long: about 1 to 3 s per source frame on an integrated GPU (the person model; portrait about half), plus the model load on first use.',
+    params: [LAYER_ID, { name: 'options', type: '{ model?: "person" | "portrait"; startFrame?: number; endFrame?: number; apply?: "trackMatte" | "layer" | "none"; invert?: boolean; smoothing?: number; motionGuard?: number; edgeRefine?: number; choke?: number; feather?: number; black?: number; white?: number; maxSize?: number; name?: string }', optional: true,
+      description: 'model: person (ormbg, Apache-2.0, full figures; default), portrait (MODNet, Apache-2.0, small and fast, best on head-and-shoulders framing). startFrame / endFrame: COMP frames inside the clip (default the whole clip); the bake covers the source frames shown there (at most 1800). smoothing 0..4 frames (2), motionGuard 0..1 (0.7: no smoothing where the footage moves), edgeRefine 0..1 (0.8), choke -20..20 px (+ shrinks, - grows; 0), feather 0..20 px (1), black / white levels 0..1 (0.15 / 0.85), maxSize = longest side of the matte video (1920).' }] },
+  { id: 'editor.addSilhouetteMatteLayer', store: 'editor', method: 'addSilhouetteMatteLayer', undoable: true,
+    returns: 'the matte layer id, or null for a missing / non-video clip or an unknown asset',
+    description: 'Put an already-baked silhouette matte asset (agent.createSilhouetteMatte with apply "none", or the media pool) back over its source video layer in one undo step: a layer with the timing + transform of the clip directly above it; mode "trackMatte" (default) sets the luma track matte of the clip (invert = lumaInv), "layer" only places the aligned matte layer.',
+    params: [{ name: 'sourceLayerId', type: 'string' }, { name: 'matteAssetId', type: 'string' }, { name: 'opts', type: '{ mode?: "trackMatte" | "layer"; invert?: boolean; name?: string }', optional: true }] },
   { id: 'editor.fitLayerToCanvas', store: 'editor', method: 'fitLayerToCanvas', undoable: true,
     description: 'Scale an image/video layer to fit the canvas.', params: [LAYER_ID] },
 
@@ -1122,6 +1132,12 @@ export const AGENT_FEATURES: readonly AgentFeature[] = [
     description: 'Alpha / luma (inverted) matte from the layer above, on any layer including video.', ui: 'Inspector (properties) > Matte dropdown',
     actions: ['editor.setTrackMatte'], status: 'shipped',
     notes: 'The matte is the layer directly above in the render stack. editor.setTrackMatte(layerId, mode, matteLayerId) re-stacks first so the named layer is the matte (B65: a shape created after a video can land on a track below it).' },
+
+  { id: 'masks.silhouette-matte', area: 'masks', name: 'Silhouette matte (AI person matte from video)',
+    description: 'B97. Create Silhouette Matte on a video layer: an ML model finds the person in every source frame the clip shows; the raw masks are smoothed in time (motion-guarded, so moving edges do not ghost), snapped to the footage edges with a colour guided filter, levelled, choked and feathered, then encoded as a luma matte video asset frame-aligned with the source. One click puts it above the clip as its luma track matte with matching timing (speed, reverse, Time Remap, trims) and transform; the matte asset is also a plain layer for glows, ghost echoes or a portal shape.',
+    ui: 'Select a video layer > Inspector > Video > Create silhouette matte; or right-click the clip > Video > Create Silhouette Matte',
+    actions: ['agent.createSilhouetteMatte', 'editor.addSilhouetteMatteLayer', 'editor.setTrackMatte'], status: 'browser-gated',
+    notes: 'Models (transformers.js, downloaded from the Hugging Face hub on first use or VITE_MODELS_BASE_URL, cached by the browser): person = onnx-community/ormbg-ONNX (Apache-2.0, default; its input is built with a nearest-neighbour upscale, the shipped processor config ghosts low-res footage), portrait = Xenova/modnet (Apache-2.0). WebGPU (fp16 when the adapter has shader-f16) with a WASM fallback; a model that cannot load fails with a clear error. The matte asset spans the source from its first frame (black before the baked range, one closing black frame after), so the matte layer copies the timing of the clip verbatim; frame blending is off on the matte (it shows the frame the clip blends from). It does not follow later edits of the clip: re-time / move the matte layer with it, or bake again. Up to 1800 source frames per bake, matte video at most 1920 px on its long side, H.264. Pure core: src/core/matte/silhouetteMatte.ts (npm run verify:matte-bake); browser proof npm run gpu:matte (synthetic clip, IoU).' },
 
   // effects / adjustment
   { id: 'effects.blend-modes', area: 'effects', name: 'Layer blend modes: Add / Screen / Multiply',

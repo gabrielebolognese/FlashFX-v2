@@ -97,6 +97,7 @@
     "verify:text-kinetic": "node scripts/verify-text-kinetic.mjs",
     "verify:mask-reveal": "node scripts/verify-mask-reveal.mjs",
     "verify:mattes": "node scripts/verify-mattes.mjs",
+    "verify:matte-bake": "node scripts/verify-matte-bake.mjs",
     "verify:mask-path": "node scripts/verify-mask-path.mjs",
     "verify:mask-coverage": "node scripts/verify-mask-coverage.mjs",
     "verify:refine-edge": "node scripts/verify-refine-edge.mjs",
@@ -228,7 +229,8 @@
     "verify:authoring-ergonomics": "node scripts/verify-authoring-ergonomics.mjs",
     "gpu:authoring-ergonomics": "node scripts/gpu-authoring-ergonomics.mjs",
     "gpu:scene3d": "node scripts/gpu-scene3d.mjs",
-    "gpu:scene3d-kit": "node scripts/gpu-scene3d-kit.mjs"
+    "gpu:scene3d-kit": "node scripts/gpu-scene3d-kit.mjs",
+    "gpu:matte": "node scripts/gpu-matte.mjs"
   },
   "dependencies": {
     "@dimforge/rapier2d-compat": "^0.19.3",

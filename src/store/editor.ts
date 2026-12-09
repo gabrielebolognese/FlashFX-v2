@@ -6,6 +6,7 @@ import { insertPointOnSegment, applyVertexType } from '../core/pathVertexOps';
 import { pathMaskFromComp } from '../core/maskPath';
 import type { TrackMatteMode } from '../core/trackMatte';
 import type { LayerEffect, RefineEdge, ImageLayer, AdjustmentLayer, PrecompLayer, VideoLayer, TextSpanStyle, BlendMode, Scene3DLayer } from '../core/types';
+import { toMatteLayer } from '../core/matte/silhouetteMatte';
 import { getEffectDefByType } from '../core/effects/effectRegistry';
 import { BLEND_MODES, BLENDABLE_LAYER_TYPES } from '../core/effects/blendModes';
 import { setBaseSpanStyle, styleTextRange as styleSpansRange, clearTextStyles as clearSpanStyles, wordRanges, type RunStylePatch } from '../core/textRuns';
@@ -361,6 +362,16 @@ export interface PlaceAudioClipOptions {
   fromVideoLayerId?: string;
 }
 
+/** B97: how editor.addSilhouetteMatteLayer puts a baked matte over its source clip. */
+export interface SilhouetteMatteLayerOptions {
+  /** 'trackMatte' (default): the matte layer goes directly above the clip and becomes its luma track
+   *  matte. 'layer': only the aligned matte layer (white silhouette on black), no track matte. */
+  mode?: 'trackMatte' | 'layer';
+  /** Track matte 'lumaInv' instead of 'luma' (everything BUT the subject shows). */
+  invert?: boolean;
+  name?: string;
+}
+
 export type SelectionSource = 'canvas' | 'timeline';
 
 interface ClipboardState {
@@ -696,6 +707,15 @@ interface EditorState {
    * same step. Returns the new layer id, or null when the asset has no audio metadata yet.
    */
   placeAudioClip: (assetId: string, opts?: PlaceAudioClipOptions) => string | null;
+  /**
+   * B97: put a baked silhouette matte asset over its source video layer in one undo step: a video layer
+   * with the clip's timing, source fps / duration / size and transform (core/matte/silhouetteMatte.ts
+   * toMatteLayer; the matte asset is frame-aligned with the source asset, so every comp frame shows the
+   * matte of the frame the clip shows) placed directly above the clip, and (mode 'trackMatte', default)
+   * the clip's track matte set to luma (lumaInv with invert). Returns the matte layer id, or null for a
+   * missing / non-video clip or an unknown asset.
+   */
+  addSilhouetteMatteLayer: (sourceLayerId: string, matteAssetId: string, opts?: SilhouetteMatteLayerOptions) => string | null;
   /** B93: a clip's audio gain, linear 0..2 (audio layer: audio.volume; video layer: video.volume, created on first use). Undoable. */
   setClipVolume: (layerId: string, volume: number) => void;
   /** B93: the master limiter on the mix (preview + export). enabled default true, ceilingDb -24..0 (default -1). Undoable. */
@@ -4493,6 +4513,37 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       undo: () => { set({ composition: oldComp, selection: oldSel }); },
     });
     return layer.id;
+  },
+
+  addSilhouetteMatteLayer: (sourceLayerId, matteAssetId, opts = {}) => {
+    const { composition, selection } = get();
+    const src = composition.layers.find((l) => l.id === sourceLayerId);
+    if (!src || src.type !== 'video') return null;
+    if (!mediaAssetManager.getAsset(matteAssetId)) return null;
+    const clone = JSON.parse(JSON.stringify(src)) as VideoLayer;
+    processAnimatables(clone, null);
+    const matte = toMatteLayer(clone, matteAssetId, uid(), (opts.name && opts.name.trim()) || `${src.name} matte`);
+    // Its own absolute top track first: a layer without a track sorts at order 0 and could already count
+    // as "directly above" the clip, which would leave it trackless. placeMatteAbove then moves it onto a
+    // new track directly above the clip; the emptied top track is pruned by the settle pass.
+    const topOrder = composition.tracks.reduce((m, t) => Math.min(m, t.order), 0) - 1;
+    const temp: Track = { ...createTrack('video track', 'video', topOrder), compressed: false };
+    matte.trackId = temp.id;
+    const staged: Composition = { ...composition, tracks: [...composition.tracks, temp], layers: [...composition.layers, matte] };
+    const placed = placeMatteAbove(staged, src.id, matte.id, createTrack, (l) => layerTypeToTrackType(l.type));
+    if (!placed) return null;
+    const mode: TrackMatteMode = opts.invert ? 'lumaInv' : 'luma';
+    const layers = opts.mode === 'layer' ? placed.layers : placed.layers.map((l) => (l.id === src.id ? ({ ...l, trackMatte: mode } as Layer) : l));
+    const newComp = settleComposition({ ...placed, layers });
+    const newSel: SelectionState = sel([matte.id], matte.id);
+    const oldComp = composition;
+    const oldSel = selection;
+    exec({
+      label: opts.mode === 'layer' ? 'Add Silhouette Matte Layer' : 'Add Silhouette Matte',
+      execute: () => { set({ composition: newComp, selection: newSel }); },
+      undo: () => { set({ composition: oldComp, selection: oldSel }); },
+    });
+    return matte.id;
   },
 
   setClipVolume: (layerId, volume) => {

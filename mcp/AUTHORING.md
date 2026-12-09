@@ -464,6 +464,14 @@ Never leave real motion on linear (the default for `addKeyframe`), except progre
   analytic, seeded, on the scene clock (slow motion slows them). `editor.addScene3DText { spec: { text, font: "Bebas
   Neue", size, depth, chamfer } }` (async, outlines baked from the bundled font). Recipe `scene3d-shooter` (shots with
   flash, casings, recoil and an impact, optional bullet-time slowmo). Details: `docs/IMPACT-TOOLKIT.md`.
+- **Silhouette matte (B97).** `agent.createSilhouetteMatte { layerId, options?: { model: "person" | "portrait",
+  startFrame, endFrame, apply: "trackMatte" | "layer" | "none", invert, smoothing, edgeRefine, choke, feather } }`
+  bakes an AI person matte for a video clip (ML in the browser, about 1 to 3 s per source frame, the model downloads
+  on first use) into a luma matte video asset frame-aligned with the clip. By default it puts the matte layer
+  directly above the clip as its luma track matte (one undo step). With `"layer"` you get a plain aligned
+  white-on-black silhouette for glows, echoes or a portal: `editor.setTrackMatte { layerId: other, mode: "luma",
+  matteLayerId }`. Set the clip's speed / trims / Time Remap BEFORE baking: the matte copies them. Recipe
+  `silhouette-cutout` (cutout or portal). Details: `docs/IMPACT-TOOLKIT.md`.
 - **Effects on text and shapes (B57).** `agent.applyLayerEffects { layerId, effects: [{ effect, params? }], mode? }`
   puts an effect stack on any visual layer. A text / shape layer is first nested in a precomp
   (it stays editable inside: `editor.enterPrecomp { compositionId }`), and the stack runs on the precomp

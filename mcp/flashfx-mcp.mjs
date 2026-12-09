@@ -93,6 +93,11 @@ function fromRun(r) {
   return ok(r);
 }
 
+/** Actions that legitimately run for minutes (B97: a silhouette matte bake segments every source frame with an
+ *  ML model) get a long timeout; everything else keeps the session default (2 min). */
+const LONG_ACTION_TIMEOUT_MS = { 'agent.createSilhouetteMatte': 3_600_000 };
+const actionTimeout = (actionId) => LONG_ACTION_TIMEOUT_MS[actionId] ?? 120000;
+
 const resolveRef = (value, results) => {
   if (typeof value === 'string') {
     const m = /^\$(\d+|last)\.(.+)$/.exec(value);
@@ -190,7 +195,7 @@ const TOOLS = [
         args: { description: 'Object keyed by param name, or positional array.', oneOf: [{ type: 'object' }, { type: 'array' }] },
       },
     },
-    handler: async ({ actionId, args }) => fromRun(await session.run(actionId, args)),
+    handler: async ({ actionId, args }) => fromRun(await session.run(actionId, args, actionTimeout(actionId))),
   },
   {
     name: 'run_actions',
@@ -212,7 +217,7 @@ const TOOLS = [
       let failed = false;
       for (const step of actions) {
         let r;
-        try { r = await session.run(step.actionId, resolveRef(step.args, results)); }
+        try { r = await session.run(step.actionId, resolveRef(step.args, results), actionTimeout(step.actionId)); }
         catch (e) { r = { ok: false, actionId: step.actionId, error: e.message }; }
         results.push(r);
         if (!r?.ok) { failed = true; if (stopOnError) break; }
@@ -538,7 +543,7 @@ function recipes() { if (!recipeCache) recipeCache = loadRecipes(); return recip
 /** Runs one recipe step: a whitelisted action through the agent runtime, or one of the allowed tools. */
 async function recipeExec({ kind, name, args }) {
   if (kind === 'action') {
-    const r = await session.run(name, args);
+    const r = await session.run(name, args, actionTimeout(name));
     if (!r) throw new Error(`${name}: no result from the page`);
     if (r.ok === false) throw new Error(`${name}: ${r.error}`);
     return r;

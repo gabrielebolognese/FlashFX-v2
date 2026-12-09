@@ -41,10 +41,11 @@ import { MASK_MODES } from '../../core/maskCoverage';
 import { DEFAULT_REFINE_EDGE, REFINE_RADIUS_MIN, REFINE_RADIUS_MAX } from '../../core/refineEdge';
 import { getMotionBlur } from '../../core/layerSwitches';
 import { DEFAULT_CONSTRAINTS, type ReframeAxisMode } from '../../core/reframe';
-import { Diamond, Route, Trash2, Wand2, Sliders, Sparkles, Square, Circle, Star, Hexagon, Zap, Scissors, Moon, Layers, Type, Frame, Copy, ChevronUp, ChevronDown, Eye, EyeOff, Plus, Repeat, Link2, Atom, Grid3x3, Aperture, Code2, SlidersHorizontal, Palette, Loader2, Boxes, Box, RotateCcw, Lock, Unlock, Upload, Captions, Crop, ShieldAlert, ScanLine, Feather, PenTool } from 'lucide-react';
+import { Diamond, PersonStanding, Route, Trash2, Wand2, Sliders, Sparkles, Square, Circle, Star, Hexagon, Zap, Scissors, Moon, Layers, Type, Frame, Copy, ChevronUp, ChevronDown, Eye, EyeOff, Plus, Repeat, Link2, Atom, Grid3x3, Aperture, Code2, SlidersHorizontal, Palette, Loader2, Boxes, Box, RotateCcw, Lock, Unlock, Upload, Captions, Crop, ShieldAlert, ScanLine, Feather, PenTool } from 'lucide-react';
 import { DragInput } from '../components/DragInput';
 import { useAgentBuildStore } from '../agent-build/agentBuildStore';
 import { useSilenceStore } from '../../store/silenceStripper';
+import { useSilhouetteMatteStore } from '../../store/silhouetteMatte';
 import { BackgroundPanel } from './BackgroundPanel';
 import { ParticlePanel } from './ParticlePanel';
 import { ProceduralPanel } from './ProceduralPanel';
@@ -1350,6 +1351,20 @@ function StripSilenceButton({ layerId }: { layerId: string }) {
   );
 }
 
+/** B97: Create Silhouette Matte (an ML person / subject matte baked from the clip, set as its track matte). */
+function SilhouetteMatteButton({ layerId }: { layerId: string }) {
+  const show = useSilhouetteMatteStore((s) => s.show);
+  return (
+    <button
+      onClick={() => show(layerId)}
+      className="w-full mt-1 flex items-center justify-center gap-1.5 py-1.5 rounded bg-surface-3 hover:bg-surface-4 text-caption text-slate-300 hover:text-accent-hover transition-colors"
+    >
+      <PersonStanding size={11} className="text-accent-hover" />
+      Create silhouette matte
+    </button>
+  );
+}
+
 function shutterHint(angle: number): string {
   if (angle <= 0) return 'No blur';
   if (angle <= 90) return 'Light';
@@ -1864,6 +1879,7 @@ function VideoProperties({
           precision={2}
         />
         <StripSilenceButton layerId={layer.id} />
+        <SilhouetteMatteButton layerId={layer.id} />
       </div>
     </Section>
   );
