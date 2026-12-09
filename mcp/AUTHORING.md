@@ -450,8 +450,8 @@ Never leave real motion on linear (the default for `addKeyframe`), except progre
   segments: [{ frame, speed }] }` (slow motion / freeze for everything inside the scene, not the camera). Keys:
   `scene3d.nodes.<id>.transform.rotationY` etc. and `scene3d.lights.<id>.intensity` in SCENE frames,
   `scene3d.camera.<channel>` and `scene3d.time` in comp frames. B95 draws it (depth-tested, 4x anti-aliased, a
-  transparent frame placed like footage): `editor.setBlendMode`, `agent.applyLayerEffects` (direct), filters, masks,
-  track mattes, Glow and layer motion blur all work on it; check it with `render_frame`. Recipe `scene3d-turntable`
+  transparent frame placed like footage): `editor.setBlendMode`, `agent.applyLayerEffects` (direct), filters, masks
+  (`editor.addMask`), `editor.setCornerPin`, track mattes, Glow and layer motion blur all work on it; check it with `render_frame`. Recipe `scene3d-turntable`
   (hero object, footage-style key + rim, eased camera orbit). Details: `docs/IMPACT-TOOLKIT.md`.
 - **Effects on text and shapes (B57).** `agent.applyLayerEffects { layerId, effects: [{ effect, params? }], mode? }`
   puts an effect stack on any visual layer. A text / shape layer is first nested in a precomp

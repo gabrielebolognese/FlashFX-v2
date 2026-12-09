@@ -16,11 +16,12 @@
 //     give byte-identical pixels.
 //  5. BYTE-IDENTICAL to the pre-batch renderer (pinned commit below, bundled side by side) for frames without a
 //     scene3d layer (shape / text / image / precomp / blend / glow / motion blur / track matte).
-//  6. The scene composites through the image bucket: transform, opacity, mask, track matte, Add blend (== the
-//     B90 twin), exposure filter, effect stack (custom split tone == its twin), glow, layer motion blur, and a
-//     scene inside a precomp.
-//  7. UI: the real Inspector shows the Filters tab and the Blend dropdown on a scene3d layer; the store routes
-//     an effect + blend mode onto it.
+//  6. The scene composites through the image bucket: transform, opacity, masks added by the real store actions
+//     (editor.addMask + editor.addPathMask), track matte, corner pin via editor.setCornerPin (== the inverse
+//     homography's bilinear sample), Add blend (== the B90 twin), exposure filter, effect stack (custom split tone
+//     == its twin), glow, layer motion blur, and a scene inside a precomp.
+//  7. UI: the real Inspector shows the Filters tab and the Blend dropdown on a scene3d layer, its Masks tab's
+//     Add mask button adds a mask; the store routes an effect + blend mode onto it.
 
 import assert from 'node:assert/strict';
 import { execSync } from 'node:child_process';
@@ -81,7 +82,7 @@ const RENDER_ENTRY = (baselinePath) => String.raw`
 import { WebGPURenderer } from '@/engine/renderer';
 ${baselinePath ? `import { WebGPURenderer as BaselineRenderer } from '${baselinePath}';` : 'const BaselineRenderer = null;'}
 import { resolveFrame } from '@/core/interpolation';
-import { createComposition, createImageLayer, createRectangleLayer, createCircleLayer, createTextLayer, createPrecompLayer, createScene3DLayer, createMask } from '@/core/factory';
+import { createComposition, createImageLayer, createRectangleLayer, createCircleLayer, createTextLayer, createPrecompLayer, createScene3DLayer } from '@/core/factory';
 import { mediaAssetManager } from '@/engine/media/assetManager';
 import { DEFAULT_GLOW } from '@/core/effectDefaults';
 import { EFFECT_TYPE as T } from '@/core/effects/effectRegistry';
@@ -92,6 +93,8 @@ import { raycastScene3D, shadeScene3DPixel, scene3dPixelNdc } from '@/core/scene
 import { patternAlbedo } from '@/core/scene3d/shading';
 import { transformPoint } from '@/core/mat4';
 import { SCENE3D_WGSL } from '@/engine/scene3dRenderer';
+import { useEditorStore } from '@/store/editor';
+import { cornerPinHomography } from '@/core/cornerPin';
 ${PAGE_LIB}
 
 // The standard 4x MSAA sample positions (pixel units) plus a ring a quarter pixel OUTSIDE the pixel: an edge
@@ -351,11 +354,57 @@ STAGES.bucket = async () => {
     const o = await renderExact(r, resolve([ol]));
     let maxA = 0, worstA = 0; for (let i = 3; i < o.px.length; i += 4) if (plain.px[i] === 255) { maxA = Math.max(maxA, o.px[i]); worstA = Math.max(worstA, Math.abs(o.px[i] - 127.5)); }
     B.opacity = { err: o.err, maxA, worstA };
-    // Mask: a rectangle over the left half; outside it nothing, inside unchanged.
-    const ml = sceneLayer(scene); ml.masks = [Object.assign(createMask('rectangle', W * 0.25, H * 0.5, W * 0.5, H), { mode: 'add' })];
-    const m = await renderExact(r, resolve([ml]));
+    // Masks and the corner pin go through the REAL store actions (editor.addMask / addPathMask / updateMaskProperty
+    // / setCornerPin: the Inspector, mask pen and agent paths), never a hand-assigned layer field.
+    const E = () => useEditorStore.getState();
+    const storeScene = () => { const l = sceneLayer(scene); useEditorStore.setState({ composition: compOf([l]) }); return l.id; };
+    const storeLayer = (id) => E().composition.layers.find((l) => l.id === id);
+    // Mask: editor.addMask, then moved / sized over the left half; outside it nothing, inside unchanged.
+    const mid = storeScene();
+    E().addMask(mid, 'rectangle');
+    const added = (storeLayer(mid).masks ?? []).length;
+    const maskId = storeLayer(mid).masks?.[0]?.id;
+    if (maskId) { E().updateMaskProperty(mid, maskId, 'position.defaultValue', [W * 0.25, H * 0.5]); E().updateMaskProperty(mid, maskId, 'size.defaultValue', [W * 0.5, H]); }
+    const m = await renderExact(r, resolve([storeLayer(mid)]));
     let outside = 0, insideDiff = 0; for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { const i = (y * W + x) * 4; if (x >= W / 2 + 1) outside = Math.max(outside, m.px[i + 3]); else if (x < W / 2 - 2) insideDiff = Math.max(insideDiff, ...[0, 1, 2, 3].map((c) => Math.abs(m.px[i + c] - plain.px[i + c]))); }
-    B.mask = { err: m.err, outside, insideDiff, plainRight: coverage(plain.px) };
+    B.mask = { err: m.err, added, outside, insideDiff, plainRight: coverage(plain.px) };
+    // Path mask (the mask pen's commit): editor.addPathMask over the right half.
+    const pid = storeScene();
+    const pv = (x, y) => ({ position: [x, y], handleIn: [0, 0], handleOut: [0, 0], vertexType: 'corner' });
+    const pathId = E().addPathMask(pid, [pv(W / 2, -2), pv(W + 2, -2), pv(W + 2, H + 2), pv(W / 2, H + 2)]);
+    const pm = await renderExact(r, resolve([storeLayer(pid)]));
+    let pOut = 0, pIn = 0; for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { const i = (y * W + x) * 4; if (x < W / 2 - 1) pOut = Math.max(pOut, pm.px[i + 3]); else if (x >= W / 2 + 2) pIn = Math.max(pIn, ...[0, 1, 2, 3].map((c) => Math.abs(pm.px[i + c] - plain.px[i + c]))); }
+    B.pathMask = { err: pm.err, pathId: !!pathId, masks: (storeLayer(pid).masks ?? []).length, outside: pOut, insideDiff: pIn };
+    // Corner pin: editor.setCornerPin warps the full rendered frame onto a keystone quad. Every pinned pixel whose
+    // pre-image (inverse homography) lands on a smooth patch of the unpinned frame == the bilinear sample there;
+    // pixels whose pre-image is off the frame stay transparent.
+    const cid = storeScene();
+    const pins = { topLeft: [W * 0.3, 12], topRight: [W * 0.78, 4], bottomRight: [W - 6, H - 3], bottomLeft: [10, H - 14] };
+    let pinThrew = null; try { E().setCornerPin(cid, pins); } catch (e) { pinThrew = String(e && e.message ? e.message : e); }
+    const cl = storeLayer(cid);
+    const cp = await renderExact(r, resolve([cl]));
+    const Hi = cornerPinHomography([pins.topLeft, pins.topRight, pins.bottomRight, pins.bottomLeft], [[0, 0], [W, 0], [W, H], [0, H]]);
+    const ch = (x, y, c) => plain.px[(y * W + x) * 4 + c];
+    let pinErr = 0, pinN = 0, pinHit = 0, pinOutBad = 0, worstPin = null;
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      const qx = x + 0.5, qy = y + 0.5, qw = Hi[6] * qx + Hi[7] * qy + Hi[8];
+      const u = (Hi[0] * qx + Hi[1] * qy + Hi[2]) / qw, v = (Hi[3] * qx + Hi[4] * qy + Hi[5]) / qw;
+      const i = (y * W + x) * 4;
+      if (u < -1.5 || v < -1.5 || u > W + 1.5 || v > H + 1.5) { if (cp.px[i + 3] !== 0) pinOutBad++; continue; }
+      const x0 = Math.floor(u - 0.5), y0 = Math.floor(v - 0.5);
+      if (x0 < 1 || y0 < 1 || x0 + 2 >= W || y0 + 2 >= H) continue;
+      let smooth = true, any = false;
+      for (let c = 0; c < 4 && smooth; c++) { let lo = 255, hi = 0; for (let yy = y0 - 1; yy <= y0 + 2; yy++) for (let xx = x0 - 1; xx <= x0 + 2; xx++) { const val = ch(xx, yy, c); lo = Math.min(lo, val); hi = Math.max(hi, val); } if (hi - lo > 3) smooth = false; if (c === 3 && hi > 0) any = true; }
+      if (!smooth) continue;
+      const fx = u - 0.5 - x0, fy = v - 0.5 - y0;
+      pinN++; if (any) pinHit++;
+      for (let c = 0; c < 4; c++) {
+        const e = (ch(x0, y0, c) * (1 - fx) + ch(x0 + 1, y0, c) * fx) * (1 - fy) + (ch(x0, y0 + 1, c) * (1 - fx) + ch(x0 + 1, y0 + 1, c) * fx) * fy;
+        const d = Math.abs(cp.px[i + c] - e);
+        if (d > pinErr) { pinErr = d; worstPin = [x, y, c, cp.px[i + c], Math.round(e * 10) / 10]; }
+      }
+    }
+    B.cornerPin = { err: cp.err, threw: pinThrew, pinned: !!cl.cornerPin, resolved: !!resolve([cl]).layers[0].cornerPin, n: pinN, hit: pinHit, maxErr: Math.round(pinErr * 100) / 100, worst: worstPin, outBad: pinOutBad, before: coverage(plain.px), after: coverage(cp.px) };
     // Track matte: a circle above mattes the scene.
     const mt = Object.assign(sceneLayer(scene), { trackMatte: 'alpha' });
     const src = createCircleLayer('matte', W / 2, H / 2, 40, [1, 1, 1, 1], 60);
@@ -456,6 +505,8 @@ window.__ui = {
   addEffect() { useEditorStore.getState().setLayerEffectParam(id, T.vibrance, 0, 0.4); return (layer().effects ?? []).map((e) => e.type); },
   filter() { useEditorStore.getState().updateLayerProperty(id, 'filters.exposure', 0.5); return layer().filters; },
   history() { return useHistoryStore.getState().undoStack.map((c) => c.label); },
+  clickTitle(t) { const b = Array.from(document.querySelectorAll('button')).find((x) => x.getAttribute('title') === t); if (!b) return false; b.click(); return true; },
+  masks() { return (layer().masks ?? []).map((m) => m.type); },
 };
 `;
 
@@ -587,10 +638,28 @@ try {
     assert.equal(B.opacity.err, null);
     assert.ok(B.opacity.worstA <= 1);
   });
-  check(`mask: nothing right of the mask (max alpha ${B.mask.outside}), unchanged inside (max diff ${B.mask.insideDiff})`, () => {
+  check(`mask via editor.addMask: the action adds it (${B.mask.added}), nothing right of the mask (max alpha ${B.mask.outside}), unchanged inside (max diff ${B.mask.insideDiff})`, () => {
     assert.equal(B.mask.err, null);
+    assert.equal(B.mask.added, 1, 'editor.addMask added a mask to the scene layer');
     assert.equal(B.mask.outside, 0);
     assert.ok(B.mask.insideDiff <= 1);
+  });
+  check(`path mask via editor.addPathMask (the mask pen): nothing left of the path (max alpha ${B.pathMask.outside}), unchanged inside (max diff ${B.pathMask.insideDiff})`, () => {
+    assert.equal(B.pathMask.err, null);
+    assert.equal(B.pathMask.pathId, true);
+    assert.equal(B.pathMask.masks, 1);
+    assert.equal(B.pathMask.outside, 0);
+    assert.ok(B.pathMask.insideDiff <= 1);
+  });
+  check(`corner pin via editor.setCornerPin: the keystone warp == the inverse homography's bilinear sample of the unpinned frame (max err ${B.cornerPin.maxErr}/255 over ${B.cornerPin.n} smooth px, ${B.cornerPin.hit} on the mesh), off-quad px transparent (${B.cornerPin.outBad} bad), coverage ${B.cornerPin.before} -> ${B.cornerPin.after}`, () => {
+    assert.equal(B.cornerPin.threw, null);
+    assert.equal(B.cornerPin.err, null);
+    assert.equal(B.cornerPin.pinned, true);
+    assert.equal(B.cornerPin.resolved, true);
+    assert.ok(B.cornerPin.hit > 1500, `compared ${B.cornerPin.hit} px on the mesh`);
+    assert.ok(B.cornerPin.maxErr <= 3.01, JSON.stringify(B.cornerPin.worst));
+    assert.equal(B.cornerPin.outBad, 0);
+    assert.ok(B.cornerPin.after < B.cornerPin.before);
   });
   check(`track matte: a circle above mattes the scene (${B.matte.plain} -> ${B.matte.matted} px, box ${JSON.stringify(B.matte.box)})`, () => {
     assert.equal(B.matte.err, null);
@@ -652,6 +721,14 @@ try {
     o.setBlend = await ev("window.__ui.setBlend('screen')");
     o.effect = await ev('window.__ui.addEffect()');
     o.filter = await ev('window.__ui.filter()');
+    // The real Masks tab: "+" (Add mask) then Rectangle adds a mask to the scene layer.
+    o.clickMasks = await ev("window.__ui.clickTab('Masks')");
+    await settle();
+    o.addMaskBtn = await ev("window.__ui.clickTitle('Add mask')");
+    await settle();
+    o.rectItem = await ev("window.__ui.clickTab('Rectangle')");
+    await settle();
+    o.uiMasks = await ev('window.__ui.masks()');
     o.history = await ev('window.__ui.history()');
     o.logs = page.logs.filter((l) => /^(error|exception)/.test(l));
     return o;
@@ -670,6 +747,13 @@ try {
     assert.deepEqual(ui.effect, [100]);
     assert.equal(ui.filter.exposure, 0.5);
     assert.ok(ui.history.includes('Set Blend Mode'));
+  });
+  check(`UI: the Masks tab's Add mask > Rectangle adds a mask to the scene layer (${JSON.stringify(ui.uiMasks)})`, () => {
+    assert.equal(ui.clickMasks, true);
+    assert.equal(ui.addMaskBtn, true);
+    assert.equal(ui.rectItem, true);
+    assert.deepEqual(ui.uiMasks, ['rectangle']);
+    assert.ok(ui.history.includes('Add Mask'));
   });
   check('UI: no React / runtime errors logged', () => { assert.deepEqual(ui.logs, []); });
 

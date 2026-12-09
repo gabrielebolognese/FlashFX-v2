@@ -375,8 +375,9 @@ function sel(ids: string[], activeId?: string | null): SelectionState {
 
 // B69: adjustment layers are maskable too (the apply-below pass mixes by opacity x masks, so a mask
 // limits the adjustment to a region); their masks live in composition space like every other layer's.
+// A 3D scene (B95) composites through the image bucket like footage, so its masks apply there too.
 function layerSupportsMasks(layer: Layer): boolean {
-  return layer.type === 'shape' || layer.type === 'text' || layer.type === 'video' || layer.type === 'image' || layer.type === 'lottieIcon' || layer.type === 'adjustment';
+  return layer.type === 'shape' || layer.type === 'text' || layer.type === 'video' || layer.type === 'image' || layer.type === 'lottieIcon' || layer.type === 'adjustment' || layer.type === 'scene3d';
 }
 
 /** Layer kinds a Cloner can repeat as its source (M16). Excludes self/audio/group/precomp/layout. */
@@ -4769,7 +4770,8 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     const { composition } = get();
     const layer = composition.layers.find((l) => l.id === layerId);
     if (!layer) throw new Error(`no layer with id "${layerId}"`);
-    if (!['shape', 'text', 'image', 'video', 'precomp'].includes(layer.type)) throw new Error(`corner pin works on shape, text, image, video and precomp layers (not ${layer.type})`);
+    // A 3D scene (B95) draws through the image bucket like a precomp, so the pin warps its full rendered frame.
+    if (!['shape', 'text', 'image', 'video', 'precomp', 'scene3d'].includes(layer.type)) throw new Error(`corner pin works on shape, text, image, video, precomp and 3D scene layers (not ${layer.type})`);
     let pin: CornerPin | undefined;
     if (corners !== null) {
       if (!corners || typeof corners !== 'object') throw new Error('corners must be { topLeft, topRight, bottomRight, bottomLeft } ([x, y] comp px each) or null');

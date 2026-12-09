@@ -83,9 +83,10 @@ fn albedo(p: vec3f) -> vec3f {
   return select(item.base.rgb, item.pat.rgb, inA || inB);
 }
 
-// core/scene3d/shading.ts lightAt. Branch-free over a fixed 8 slots (unused slots have colour 0): a loop with
-// a dynamic break and per-kind branches took the D3D12 shader compiler ~16 s; this form compiles fast and every
-// slot is a straight select between the four light terms.
+// core/scene3d/shading.ts lightAt. Branch-free over a fixed 8 slots (unused slots have colour 0): every slot is a
+// straight select between the four light terms. (Same maths as a loop with per-kind branches; the ~16 s first-frame
+// stall once blamed on that loop is the main renderer's own pipeline compiles on a fresh device, not this module:
+// these 4 pipelines compile in ~0.1 s.)
 fn lightAt(n: vec3f, p: vec3f) -> vec3f {
   var lit = vec3f(0.0);
   let vd = scene.eye.xyz - p;
@@ -171,8 +172,11 @@ export class Scene3DRenderer {
     if (s.failed) return false;
     if (s.pipelines) return true;
     const { device, format } = s;
+    device.pushErrorScope('validation');
+    // The scope is popped exactly once on every path (success and a synchronous throw alike): a scope left
+    // pushed would swallow the main renderer's later validation errors on this device.
+    let scopeOpen = true;
     try {
-      device.pushErrorScope('validation');
       const module = device.createShaderModule({ code: SCENE3D_WGSL, label: 'scene3d' });
       const bgl = device.createBindGroupLayout({
         label: 'scene3d',
@@ -205,6 +209,7 @@ export class Scene3DRenderer {
       s.bgl = bgl;
       s.sceneBuf = device.createBuffer({ label: 'scene3d-scene', size: SCENE3D_SCENE_FLOATS * 4, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
       // A WGSL / pipeline validation error surfaces asynchronously: disable scene3d on this device then.
+      scopeOpen = false;
       device.popErrorScope().then((err) => {
         if (err) {
           console.warn('[scene3d] mesh pipeline invalid - 3D scene layers will not draw:', err.message);
@@ -217,6 +222,7 @@ export class Scene3DRenderer {
       console.warn('[scene3d] mesh pipeline unavailable - 3D scene layers will not draw:', err);
       s.failed = true;
       s.pipelines = null;
+      if (scopeOpen) device.popErrorScope().catch(() => { /* device lost */ });
       return false;
     }
   }

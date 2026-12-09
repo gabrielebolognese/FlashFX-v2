@@ -442,12 +442,14 @@ keyframable like on footage). `render_frame`, the preview and `export_mp4` draw 
   the scene layer itself: Inspector > Filters (or `agent.applyLayerEffects`, which goes direct on a scene).
 
 **Where.** Nothing new to switch on: add a 3D scene (Canvas toolbar > 3D Scene) and it draws. Its Inspector now
-also shows the Filters, Effects and Masks tabs and the Blend dropdown (Properties).
+also shows the Filters, Effects and Masks tabs (Add mask and the mask pen work on a scene) and the Blend dropdown
+(Properties).
 
 **Agent.** No new action: the B94 scene actions build it, `render_frame` shows it. On a scene layer
 `editor.setBlendMode`, `agent.applyLayerEffects` (direct, no precomp wrap), `editor.setLayerEffectParam`,
 `editor.updateLayerProperty { path: "filters.exposure" }`, `editor.setKeyframes { propertyPath: "filters.exposure" }`,
-masks and `editor.setTrackMatte` all work. Recipe **`scene3d-turntable`**: one hero object (box / sphere / cylinder
+`editor.addMask` (and the pen's `editor.addPathMask`), `editor.setCornerPin` (pins the full rendered frame) and
+`editor.setTrackMatte` all work (each pixel-checked through the real store action by `gpu:scene3d`). Recipe **`scene3d-turntable`**: one hero object (box / sphere / cylinder
 / capsule / cone, optional check / stripe / plaid pattern) on a dark ground, footage-style warm key + cool rim,
 the orbit camera travelling `orbit` degrees on an eased move; returns `layerId` (keep editing the scene with the
 B94 actions).
@@ -466,12 +468,14 @@ B94 actions).
 `src/core/scene3d/raycast.ts` (a CPU raster twin: pixel rays through the camera, culling, depth, transparency order,
 shading.ts). `npm run verify:scene3d-render` (17 checks: the WGSL structs lay out exactly where the packer writes,
 light / item packing and pattern defaults, the twin's culling / depth / transparency / clipping rules). `npm run
-gpu:scene3d` (36 checks, local headless WebGPU): the mesh pass == the twin on every interior pixel of a default
+gpu:scene3d` (39 checks, local headless WebGPU): the mesh pass == the twin on every interior pixel of a default
 scene, a pattern / smooth / mirrored / emissive / point + rim light scene and a transparent scene (worst 2.25/255,
 99th percentile at most 0.65/255), depth order, the key-lit side brighter, premultiplied edges (an unlit white box
 over white stays 255), a keyed camera orbit lands a marker within 0.1 px of the matrix projection, a second
 renderer on its own device (the exporter's setup) and scrambled re-renders byte-identical, frames WITHOUT a scene
 byte-identical to the pinned pre-batch renderer (fast path, precomp + Add blend, glow + track matte + motion blur,
-comp background), and through the image bucket: transform, opacity, mask, track matte, Add blend == the B90 twin,
+comp background), and through the image bucket: transform, opacity, a mask and a pen path mask added by the real
+`editor.addMask` / `editor.addPathMask`, track matte, a keystone `editor.setCornerPin` == the inverse homography's
+bilinear sample of the unpinned frame, Add blend == the B90 twin,
 exposure filter, split tone == its twin, glow, layer motion blur, a scene inside a precomp, an empty scene drawing
-nothing; the real Inspector tabs on a scene layer.
+nothing; the real Inspector tabs on a scene layer and its Masks tab's Add mask button.
