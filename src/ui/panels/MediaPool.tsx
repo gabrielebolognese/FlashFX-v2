@@ -3,7 +3,7 @@ import { useEditorStore } from '../../store/editor';
 import { useProjectStore } from '../../project-system/hooks/useProjectStore';
 import { mediaAssetManager } from '../../engine/media/assetManager';
 import { importFilesToPool } from '../../engine/media/importToPool';
-import { Search, Upload, Image, Film, GripVertical, Music, Sparkles, BookOpen, Loader2, Palette, Bookmark, Clapperboard } from 'lucide-react';
+import { Search, Upload, Image, Film, GripVertical, Music, Sparkles, BookOpen, Loader2, Palette, Bookmark, Clapperboard, AudioWaveform } from 'lucide-react';
 import { useIconSearch } from '../../components/icons/useIconSearch';
 import { VirtualGrid } from '../../components/icons/VirtualGrid';
 import { SvgIcon } from '../../components/icons/SvgIcon';
@@ -21,6 +21,8 @@ import { ColorGradeModal } from './color-grade/ColorGradeModal';
 import { ChromaKeyModal } from './chroma-key/ChromaKeyModal';
 import { RetouchModal } from './retouch/RetouchModal';
 import { AudioReactModal } from './audio-react/AudioReactModal';
+import { GenerateSoundModal } from './generate-sound/GenerateSoundModal';
+import { useGenerateSoundStore } from '../../store/generateSound';
 import { DataBindModal } from './data-bind/DataBindModal';
 import { useContextMenu } from '../context-menu';
 import { buildMediaPoolEmptyMenu, buildMediaAssetMenu } from '../context-menu/menuDefinitions';
@@ -254,6 +256,7 @@ export function MediaPool() {
       <ChromaKeyModal />
       <RetouchModal />
       <AudioReactModal />
+      <GenerateSoundModal />
       <DataBindModal />
       {fileDragOver && (
         <div className="absolute inset-0 z-50 flex items-center justify-center pointer-events-none bg-[#0a1628]/80 border-2 border-dashed border-emerald-400 rounded-lg m-2">
@@ -443,6 +446,16 @@ function MediaTabContent({
           <Upload size={11} />
           {importing ? 'Importing...' : 'Import Media'}
         </button>
+        {category === 'audio' && (
+          <button
+            onClick={() => useGenerateSoundStore.getState().show()}
+            title="Boom, riser, whoosh, reverse tail, impact or room tone, made in FlashFX"
+            className="mt-1 w-full px-2 py-1.5 text-[10px] rounded bg-surface-3 border border-hairline text-slate-300 hover:text-slate-100 hover:bg-surface-4 transition-colors flex items-center justify-center gap-1.5"
+          >
+            <AudioWaveform size={11} />
+            Generate Sound
+          </button>
+        )}
         <input
           ref={fileInputRef}
           type="file"

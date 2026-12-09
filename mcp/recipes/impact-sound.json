@@ -1,0 +1,63 @@
+{
+  "id": "impact-sound",
+  "name": "Impact sound (reverse swell + boom + crack + whoosh on a hit)",
+  "category": "accent",
+  "description": "A finished hit in sound, generated inside FlashFX (agent.generateSound, seeded and deterministic): a reverse tail that swells INTO the hit frame (from a synthetic hit or from a clip's own sound, e.g. the shot itself), a sub boom and a short noise-burst crack ON the hit, and a whoosh whose peak sits a few frames before it, panned in the direction of the move. Every sound becomes an audio asset in the media pool and an audio layer placed so its hit lands exactly on the frame. The master limiter keeps the stack from clipping. Pair with impact-shake, shockwave-hit and light-flash on the same frame.",
+  "source": [
+    "Impact track brief (Dec 2026): a finished sound design, one impact per shot: a reverse swell into the hit, a sub boom on it, a whoosh carrying the transition (B93)",
+    "r05 boom moment: the low hit lands on the cut and the swell builds into it (TASTE.md 10)"
+  ],
+  "taste": [
+    "TASTE.md 10 Transitions (flash / boom moment)", "TASTE.md 3 Timing (fast in, slow out)"
+  ],
+  "params": {
+    "boom": { "type": "enum", "enum": ["sub", "cinematic", "punch", "none"], "default": "sub", "description": "Sub boom on the hit: sub (1.6 s), cinematic (long, low), punch (short, clicky), none." },
+    "tail": { "type": "enum", "enum": ["medium", "short", "long", "none"], "default": "medium", "description": "Reverse tail that swells into the hit: short (1 s), medium (1.8 s), long (3 s), none." },
+    "tailFrom": { "type": "layerId", "default": "", "description": "Optional video / audio clip whose own sound at the hit frame is reversed into the tail (the shot itself). Empty = a synthetic hit." },
+    "crack": { "type": "boolean", "default": true, "description": "A short noise-burst transient on the hit (the crack on top of the boom)." },
+    "whoosh": { "type": "enum", "enum": ["fast", "medium", "slow", "none"], "default": "fast", "description": "Whoosh carrying the move into the hit: fast (0.5 s), medium (0.9 s), slow (1.6 s), none." },
+    "whooshLead": { "type": "number", "default": 4, "min": 0, "description": "Frames at 30 fps the whoosh's peak sits before the hit." },
+    "pan": { "type": "number", "default": -1, "min": -1, "max": 1, "description": "Whoosh travel: 1 = left to right, -1 = right to left (a kick to the left), 0 = centred." },
+    "seed": { "type": "integer", "default": 1, "description": "Another seed gives another variation of every sound." },
+    "volume": { "type": "number", "default": 1, "min": 0, "max": 2, "description": "Volume of the placed layers (linear; 0.5 = -6 dB)." }
+  },
+  "length30": "30",
+  "checkFrames30": ["0"],
+  "clip": false,
+  "lets": {},
+  "steps": [
+    {
+      "id": "tail",
+      "when": "tail != 'none' && tailFrom == ''",
+      "action": "agent.generateSound",
+      "args": { "options": { "kind": "reverseTail", "preset": "{{tail}}", "seed": "{{seed}}", "hitFrame": "{{start}}", "volume": "{{volume}}" } }
+    },
+    {
+      "id": "tailClip",
+      "when": "tail != 'none' && tailFrom != ''",
+      "action": "agent.generateSound",
+      "args": { "options": { "kind": "reverseTail", "preset": "{{tail}}", "seed": "{{seed}}", "hitFrame": "{{start}}", "volume": "{{volume}}",
+        "sourceLayerId": "{{tailFrom}}", "sourceFrame": "{{start}}" } }
+    },
+    {
+      "id": "boom",
+      "when": "boom != 'none'",
+      "action": "agent.generateSound",
+      "args": { "options": { "kind": "boom", "preset": "{{boom}}", "seed": "{{seed}}", "hitFrame": "{{start}}", "volume": "{{volume}}" } }
+    },
+    {
+      "id": "crack",
+      "when": "crack",
+      "action": "agent.generateSound",
+      "args": { "options": { "kind": "impact", "preset": "tight", "seed": "{{seed + 1}}", "hitFrame": "{{start}}", "volume": "{{volume * 0.8}}" } }
+    },
+    {
+      "id": "whoosh",
+      "when": "whoosh != 'none'",
+      "action": "agent.generateSound",
+      "args": { "options": { "kind": "whoosh", "preset": "{{whoosh}}", "seed": "{{seed + 2}}", "pan": "{{pan}}", "hitFrame": "{{max(0, start - f(whooshLead))}}", "volume": "{{volume * 0.7}}" } }
+    }
+  ],
+  "returns": { "hitFrame": "{{start}}" },
+  "example": { "params": { "boom": "sub", "tail": "medium", "whoosh": "fast", "pan": -1 }, "startFrame": 108 }
+}

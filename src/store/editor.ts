@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import type { Composition, SceneDocument, Layer, AnimatableProperty, Keyframe, Vec2, Vec4, InterpolationType, BackgroundLayer, Track, TrackType, VideoPlaybackMode, PathVertex, VertexType, Mask, MaskType, AnchorEdge, PhysicsBindingDef, PhysicsWorldDef, StaggerBindingDef, LayoutObjectLayer, LayoutContainerLayer, ContainerShapeType, Marker, ShapeLayer, PolygonShape, PathKeyframe, TextLayer, ShapeModifierType } from '../core/types';
+import type { Composition, SceneDocument, Layer, AnimatableProperty, Keyframe, Vec2, Vec4, InterpolationType, BackgroundLayer, Track, TrackType, VideoPlaybackMode, PathVertex, VertexType, Mask, MaskType, AnchorEdge, PhysicsBindingDef, PhysicsWorldDef, StaggerBindingDef, LayoutObjectLayer, LayoutContainerLayer, ContainerShapeType, Marker, ShapeLayer, PolygonShape, PathKeyframe, TextLayer, ShapeModifierType, MasterLimiterSettings } from '../core/types';
 import type { EasingName } from '../core/easings';
 import { buildMaskReveal, type MaskRevealKind } from '../core/maskReveal';
 import { insertPointOnSegment, applyVertexType } from '../core/pathVertexOps';
@@ -209,6 +209,11 @@ function ensureKeyframeProperty(layer: Layer, propertyPath: string): { layer: La
     const updated = { ...layer, animators } as Layer;
     return { layer: updated, path, prop: deepGet(updated, path) as AnimatableProperty };
   }
+  // B93: a video clip's audio gain becomes keyframable on first use (absent = unity).
+  if (path === 'video.volume' && layer.type === 'video') {
+    const updated = { ...layer, video: { ...layer.video, volume: layer.video.volume ?? createProperty('Volume', 'number', 1) } } as Layer;
+    return { layer: updated, path, prop: deepGet(updated, path) as AnimatableProperty };
+  }
   const target = animPropTarget(path);
   if (!target) return null;
   const created = createAnimProp(target, staticValueFor(layer, target));
@@ -313,6 +318,19 @@ interface SelectionState {
   activeId: string | null;
   selectedKeyframes: string[];
   selectedCurvePoints: string[];
+}
+
+/** B93: where editor.placeAudioClip puts an audio asset (comp frames). */
+export interface PlaceAudioClipOptions {
+  inPoint?: number;
+  durationFrames?: number;
+  /** Frames of the sound to skip at its start (an audio layer's startOffset). */
+  startOffset?: number;
+  name?: string;
+  /** Linear 0..2 (default 1). */
+  volume?: number;
+  /** Extract Audio: take this video clip's volume and mute the clip in the same undo step. */
+  fromVideoLayerId?: string;
 }
 
 export type SelectionSource = 'canvas' | 'timeline';
@@ -601,6 +619,17 @@ interface EditorState {
   addImage: (file: File, projectId: string) => Promise<void>;
   addAudio: (file: File, projectId: string) => Promise<void>;
   addAudioFromAsset: (assetId: string) => void;
+  /**
+   * B93: place an imported audio asset as an audio layer at an exact time, in one undo step. `inPoint` /
+   * `durationFrames` / `startOffset` in comp frames (defaults: 0 / the asset length / 0). With
+   * `fromVideoLayerId` (Extract Audio) the new layer takes that clip's volume and the clip is muted in the
+   * same step. Returns the new layer id, or null when the asset has no audio metadata yet.
+   */
+  placeAudioClip: (assetId: string, opts?: PlaceAudioClipOptions) => string | null;
+  /** B93: a clip's audio gain, linear 0..2 (audio layer: audio.volume; video layer: video.volume, created on first use). Undoable. */
+  setClipVolume: (layerId: string, volume: number) => void;
+  /** B93: the master limiter on the mix (preview + export). enabled default true, ceilingDb -24..0 (default -1). Undoable. */
+  setMasterLimiter: (patch: MasterLimiterSettings) => void;
   addImageFromAsset: (assetId: string, x: number, y: number) => void;
   /** Scale an image/video layer so its source fits within the canvas (undoable). */
   fitLayerToCanvas: (layerId: string) => void;
@@ -4128,6 +4157,77 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       label: 'Add Audio',
       execute: () => { set({ composition: newComp, selection: newSel }); },
       undo: () => { set({ composition: oldComp, selection: oldSel }); },
+    });
+  },
+
+  placeAudioClip: (assetId, opts = {}) => {
+    const { composition, selection } = get();
+    const meta = mediaAssetManager.getAudioMetadata(assetId);
+    if (!meta) return null;
+    const fps = composition.settings.frameRate;
+    const startOffset = Math.max(0, Math.round(opts.startOffset ?? 0));
+    const available = Math.max(1, Math.ceil(meta.duration * fps) - startOffset);
+    const durationFrames = Math.max(1, Math.round(opts.durationFrames ?? available));
+    const inPoint = Math.round(opts.inPoint ?? 0);
+    const asset = mediaAssetManager.getAsset(assetId);
+    const name = (opts.name && opts.name.trim()) || asset?.name?.replace(/\.[^.]+$/, '') || 'Audio';
+    const layer = createAudioLayer(name, assetId, meta.duration, meta.sampleRate, meta.channels, durationFrames);
+    layer.inPoint = inPoint;
+    layer.outPoint = inPoint + durationFrames;
+    layer.audio.startOffset = startOffset;
+    if (typeof opts.volume === 'number' && Number.isFinite(opts.volume)) layer.audio.volume = { ...layer.audio.volume, defaultValue: Math.max(0, Math.min(2, opts.volume)) };
+    let layers = composition.layers;
+    if (opts.fromVideoLayerId) {
+      const src = layers.find((l) => l.id === opts.fromVideoLayerId);
+      if (src && src.type === 'video') {
+        if (src.video.volume) layer.audio.volume = { ...structuredClone(src.video.volume), name: 'Volume' };
+        layers = layers.map((l) => (l.id === src.id && l.type === 'video' ? { ...l, video: { ...l.video, muted: true } } : l));
+      }
+    }
+    const newComp = settleComposition(ensureLayerHasTrack({ ...composition, layers: [...layers, layer] }, layer));
+    const newSel: SelectionState = sel([layer.id], layer.id);
+    const oldComp = composition;
+    const oldSel = selection;
+    exec({
+      label: opts.fromVideoLayerId ? 'Extract Audio' : 'Place Audio',
+      execute: () => { set({ composition: newComp, selection: newSel }); },
+      undo: () => { set({ composition: oldComp, selection: oldSel }); },
+    });
+    return layer.id;
+  },
+
+  setClipVolume: (layerId, volume) => {
+    const { composition } = get();
+    const v = Math.max(0, Math.min(2, Number.isFinite(volume) ? volume : 1));
+    const target = composition.layers.find((l) => l.id === layerId);
+    if (!target || (target.type !== 'audio' && target.type !== 'video')) return;
+    const layers = composition.layers.map((l) => {
+      if (l.id !== layerId) return l;
+      if (l.type === 'audio') return { ...l, audio: { ...l.audio, volume: { ...l.audio.volume, defaultValue: v } } };
+      if (l.type === 'video') return { ...l, video: { ...l.video, volume: { ...(l.video.volume ?? createProperty('Volume', 'number', 1)), defaultValue: v } } };
+      return l;
+    });
+    const oldComp = composition;
+    const newComp = { ...composition, layers };
+    exec({
+      label: 'Set Volume',
+      execute: () => { set({ composition: newComp }); },
+      undo: () => { set({ composition: oldComp }); },
+    });
+  },
+
+  setMasterLimiter: (patch) => {
+    const { composition } = get();
+    const cur = composition.settings.masterLimiter ?? {};
+    const next: MasterLimiterSettings = { ...cur };
+    if (typeof patch.enabled === 'boolean') next.enabled = patch.enabled;
+    if (typeof patch.ceilingDb === 'number' && Number.isFinite(patch.ceilingDb)) next.ceilingDb = Math.max(-24, Math.min(0, patch.ceilingDb));
+    const oldComp = composition;
+    const newComp = { ...composition, settings: { ...composition.settings, masterLimiter: next } };
+    exec({
+      label: 'Master Limiter',
+      execute: () => { set({ composition: newComp }); },
+      undo: () => { set({ composition: oldComp }); },
     });
   },
 

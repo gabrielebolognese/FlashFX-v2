@@ -75,6 +75,9 @@ import { normalizeTextCaret } from '../core/textCaret';
 import { normalizeTextTyping, typingFrames, type TypingEase } from '../core/textTyping';
 import { planPromptBox, type PromptBoxSpec } from '../animation-templates/promptBox';
 import { pickSourceSlot } from '../cloner/sources';
+import { generateSfxAsset, extractAudioSegmentAsset, renderClipAudioAsset, type GenerateSfxRequest } from '../engine/audio/audioAssets';
+import { placementForHit, isSfxKind, SFX_KINDS } from '../core/audio/sfxSynth';
+import { videoAudioPlan, videoLayerAudioTiming, planSourceSecondsAt } from '../core/audio/videoAudio';
 
 export interface AgentLayerSummary {
   id: string;
@@ -1208,6 +1211,78 @@ const HELPERS: Record<AgentHelperMethod, (...args: unknown[]) => unknown> = {
       kind, assetId, name, duration: metadata.duration, sampleRate: metadata.sampleRate, channels: metadata.channels,
       bytes: metadata.fileSize, compFrames: Math.ceil(metadata.duration * fps),
     };
+  },
+
+  // ----- B93 audio toolkit (core/audio/*, engine/audio/audioAssets.ts) -----
+  generateSound: async (options) => {
+    const projectId = requireActiveProjectId();
+    if (!options || typeof options !== 'object' || Array.isArray(options)) throw new Error('"options" must be an object with at least { kind }');
+    const o = options as Record<string, unknown>;
+    if (!isSfxKind(o.kind)) throw new Error(`"kind" must be one of ${SFX_KINDS.join(', ')}`);
+    const ed = useEditorStore.getState();
+    const fps = ed.composition.settings.frameRate;
+    const num = (v: unknown, label: string): number | undefined => {
+      if (v === undefined || v === null) return undefined;
+      if (typeof v !== 'number' || !Number.isFinite(v)) throw new Error(`"${label}" must be a number`);
+      return v;
+    };
+    const req: GenerateSfxRequest = { ...(o as unknown as GenerateSfxRequest) };
+    delete (req as unknown as Record<string, unknown>).hitFrame;
+    delete (req as unknown as Record<string, unknown>).volume;
+    delete (req as unknown as Record<string, unknown>).sourceLayerId;
+    delete (req as unknown as Record<string, unknown>).sourceFrame;
+    // A reverse tail from a clip on the timeline: the source time that clip plays at sourceFrame.
+    if (o.sourceLayerId !== undefined && o.sourceLayerId !== null) {
+      const src = requireLayer(o.sourceLayerId);
+      const at = num(o.sourceFrame, 'sourceFrame') ?? src.inPoint;
+      if (src.type === 'video') {
+        const remap = src.video.timeRemap;
+        const plan = videoAudioPlan(videoLayerAudioTiming(src, fps, remap ? (f) => evaluateNumber(remap, f) : undefined));
+        const t = planSourceSecondsAt(plan, at / fps);
+        if (t === null || plan.mode === 'silent') throw new Error(`"${src.name}" plays no sound at frame ${at} (outside the clip or frozen)`);
+        req.sourceAssetId = src.video.assetId;
+        req.sourceStartSec = Math.max(0, t);
+      } else if (src.type === 'audio') {
+        req.sourceAssetId = src.audio.assetId;
+        req.sourceStartSec = Math.max(0, (src.audio.startOffset + (at - src.inPoint)) / fps);
+      } else {
+        throw new Error(`"sourceLayerId" must be a video or audio layer (got a ${src.type} layer)`);
+      }
+    }
+    const made = await generateSfxAsset(req, fps, projectId);
+    const hitFrame = num(o.hitFrame, 'hitFrame');
+    if (hitFrame === undefined) return made;
+    const place = placementForHit(hitFrame, made.hitFrames);
+    const layerId = useEditorStore.getState().placeAudioClip(made.assetId, {
+      inPoint: place.inPoint, startOffset: place.startOffset, name: made.name.replace(/\.wav$/, ''), volume: num(o.volume, 'volume'),
+    });
+    if (!layerId) throw new Error('the generated sound could not be placed (no audio metadata)');
+    return { ...made, layerId, inPoint: place.inPoint, startOffset: place.startOffset, hitFrame: Math.round(hitFrame) };
+  },
+
+  extractAudio: async (target, options) => {
+    const projectId = requireActiveProjectId();
+    if (typeof target !== 'string' || !target) throw new Error('"target" must be a video layer id or a video / audio asset id');
+    if (options !== undefined && options !== null && (typeof options !== 'object' || Array.isArray(options))) throw new Error('"options" must be an object');
+    const o = (options ?? {}) as Record<string, unknown>;
+    for (const k of ['startSec', 'endSec', 'frame']) if (o[k] !== undefined && o[k] !== null && (typeof o[k] !== 'number' || !Number.isFinite(o[k] as number))) throw new Error(`"${k}" must be a number`);
+    if (o.muteVideo !== undefined && typeof o.muteVideo !== 'boolean') throw new Error('"muteVideo" must be a boolean');
+    const ed = useEditorStore.getState();
+    const layer = ed.composition.layers.find((l) => l.id === target);
+    if (layer) {
+      if (layer.type !== 'video') throw new Error(`"${layer.name}" is a ${layer.type} layer: extract audio from a video layer, or pass a video / audio asset id`);
+      const made = await renderClipAudioAsset(layer, ed.composition.settings.frameRate, projectId);
+      if (o.muteVideo === false) return made;
+      const layerId = useEditorStore.getState().placeAudioClip(made.assetId, {
+        inPoint: layer.inPoint, durationFrames: layer.outPoint - layer.inPoint, name: `${layer.name} audio`, fromVideoLayerId: layer.id,
+      });
+      return { ...made, layerId, mutedVideo: true };
+    }
+    if (!mediaAssetManager.getAsset(target)) throw new Error(`no layer or asset "${target}" (agent.getState lists layers; import_media returns asset ids)`);
+    const made = await extractAudioSegmentAsset(target, projectId, o.startSec as number | undefined, o.endSec as number | undefined);
+    if (typeof o.frame !== 'number') return made;
+    const layerId = useEditorStore.getState().placeAudioClip(made.assetId, { inPoint: Math.round(o.frame) });
+    return { ...made, layerId };
   },
 
   importFont: async (data, fileName, family, weight, style) => {

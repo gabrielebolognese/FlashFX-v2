@@ -40,6 +40,8 @@ import { useDataBindStore } from '../../store/dataBind';
 import { useInspectorStore } from '../../store/inspector';
 import { addAssetToFavorites, addAssetToFolder } from '../../library/folderService';
 import { processAudioAsset, toMono, toStereo, normalize, amplifyBy } from '../../engine/audio/audioProcessing';
+import { renderClipAudioAsset, extractAudioSegmentAsset } from '../../engine/audio/audioAssets';
+import { useGenerateSoundStore } from '../../store/generateSound';
 import { extractMonoAudio } from '../../engine/silence/audioForSilence';
 import { detectBeats } from '../../core/beatDetection';
 import { getSelectionRect } from '../../core/snap/bbox';
@@ -635,6 +637,20 @@ function buildAudioClipSection(layerId: string): MenuEntry[] {
   ];
 }
 
+/** B93 Extract Audio on a video clip: render what it plays to a new audio asset, place it over the clip, mute the clip. */
+function extractClipAudio(layerId: string): void {
+  const pid = useProjectStore.getState().activeProjectId;
+  const ed = useEditorStore.getState();
+  const layer = ed.composition.layers.find((l) => l.id === layerId);
+  if (!pid || !layer || layer.type !== 'video') return;
+  renderClipAudioAsset(layer, ed.composition.settings.frameRate, pid)
+    .then(({ assetId: newId }) => {
+      useEditorStore.getState().placeAudioClip(newId, { inPoint: layer.inPoint, durationFrames: layer.outPoint - layer.inPoint, name: `${layer.name} audio`, fromVideoLayerId: layer.id });
+      useMediaPoolStore.getState().onRefresh?.();
+    })
+    .catch((e: Error) => window.alert(`Could not extract the audio: ${e.message}`));
+}
+
 function buildVideoClipSection(layerId: string, assetId: string): MenuEntry[] {
   const ed = useEditorStore.getState();
   return [
@@ -648,8 +664,9 @@ function buildVideoClipSection(layerId: string, assetId: string): MenuEntry[] {
           ed.updateLayerProperty(layerId, 'video.playbackMode', 'proxy');
           videoDecoderPool.setProxyMode(assetId, DEFAULT_PROXY_SCALE);
         }, Film),
-        // Build an audio layer from the video's already-extracted audio buffer.
-        item('extract-audio', 'Extract Audio', () => ed.addAudioFromAsset(assetId), Music),
+        // B93: what the clip plays (speed / reverse / remap applied) becomes its own audio asset, placed
+        // over the clip; the clip is muted in the same undo step.
+        item('extract-audio', 'Extract Audio', () => extractClipAudio(layerId), Music),
         item('freeze-frame-vid', 'Freeze on Playhead', () => ed.freezeVideoOnPlayhead(layerId), Image),
       ],
     },
@@ -668,6 +685,7 @@ export function buildMediaPoolEmptyMenu(): MenuEntry[] {
         item('import-media', 'Import Media', () => pool.onImport?.(), Upload, 'Ctrl+I'),
         item('import-folder', 'Import Folder', () => pool.onImport?.({ directory: true }), FolderPlus),
         item('import-audio', 'Import Audio', () => pool.onImport?.({ accept: 'audio/*' }), Music),
+        item('generate-sound', 'Generate Sound', () => useGenerateSoundStore.getState().show(), AudioLines),
         disabled('import-sequence', 'Import Image Sequence', Image),
       ],
     },
@@ -919,7 +937,17 @@ export function buildMediaAssetMenu(assetType: 'image' | 'video' | 'audio', asse
         item('vid-thumb-sheet', 'Generate Thumbnail Sheet', () => {
           generateThumbnailSheet(assetId).catch(() => window.alert('Could not generate a thumbnail sheet. Add the clip to the timeline first so its decoder is active.'));
         }, LayoutGrid),
-        item('vid-extract-audio', 'Extract Audio', () => ed.addAudioFromAsset(assetId), Music),
+        // B93: the asset's whole sound as its own audio asset, placed at the playhead.
+        item('vid-extract-audio', 'Extract Audio', () => {
+          const pid = useProjectStore.getState().activeProjectId;
+          if (!pid) return;
+          extractAudioSegmentAsset(assetId, pid)
+            .then(({ assetId: newId }) => {
+              useEditorStore.getState().placeAudioClip(newId, { inPoint: useTimelineStore.getState().currentFrame });
+              pool.onRefresh?.();
+            })
+            .catch((e: Error) => window.alert(`Could not extract the audio: ${e.message}`));
+        }, Music),
       ],
     });
     base.push({

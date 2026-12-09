@@ -1,4 +1,4 @@
-import { useState, useCallback, useEffect, useRef } from 'react';
+import { useState, useCallback, useEffect, useRef, useMemo } from 'react';
 import { useInspectorStore, type InspectorTab } from '../../store/inspector';
 import { DEFAULT_SHADOW, DEFAULT_BLUR, defaultGlowFor } from '../../core/effectDefaults';
 import { TextAnimatorsSection } from './TextAnimatorEditor';
@@ -1728,6 +1728,9 @@ function VideoProperties({
   const currentFrame = useTimelineStore((s) => s.currentFrame);
   const addKeyframe = useEditorStore((s) => s.addKeyframe);
   const setVideoTimeRemap = useEditorStore((s) => s.setVideoTimeRemap);
+  const setClipVolume = useEditorStore((s) => s.setClipVolume);
+  // B93: the clip's audio gain (absent = unity; created on first edit / key).
+  const volumeProp = useMemo(() => video.volume ?? createProperty('Volume', 'number', 1), [video.volume]);
   const formatDuration = (seconds: number) => {
     const m = Math.floor(seconds / 60);
     const s = Math.floor(seconds % 60);
@@ -1841,6 +1844,18 @@ function VideoProperties({
             {video.muted ? 'Muted' : 'Unmuted'}
           </button>
         </div>
+        <NumberDragInput
+          label="Volume"
+          prop={volumeProp}
+          frame={currentFrame}
+          onChange={(v) => setClipVolume(layer.id, v)}
+          onKeyframe={(v) => addKeyframe(layer.id, 'video.volume', currentFrame, v)}
+          hasKeyframe={!!video.volume && video.volume.keyframes.some((k) => k.frame === currentFrame)}
+          min={0}
+          max={2}
+          step={0.01}
+          precision={2}
+        />
         <StripSilenceButton layerId={layer.id} />
       </div>
     </Section>

@@ -15,6 +15,7 @@ import type {
   Background,
   BackgroundLayer,
   CompositionSettings,
+  MasterLimiterSettings,
   Vec4,
   ImageFilters,
   ImageColorCorrection,
@@ -674,6 +675,9 @@ function validateLayer(raw: unknown): Layer | null {
           // Animated Time Remap (an AnimatableProperty) - preserve on round-trip if it looks valid.
           ...(isObject(v.timeRemap) && Array.isArray((v.timeRemap as Record<string, unknown>).keyframes)
             ? { timeRemap: v.timeRemap as unknown as VideoLayer['video']['timeRemap'] } : {}),
+          // B93: the clip's audio gain (an AnimatableProperty, absent = unity).
+          ...(isObject(v.volume) && Array.isArray((v.volume as Record<string, unknown>).keyframes)
+            ? { volume: ensureAnimatableProperty(v.volume, 'Volume', 'number', 1) } : {}),
         },
       } as VideoLayer;
     }
@@ -956,7 +960,28 @@ function ensureSettings(val: unknown): CompositionSettings {
     frameRate: typeof s.frameRate === 'number' ? s.frameRate : 30,
     durationFrames: typeof s.durationFrames === 'number' ? s.durationFrames : 150,
     backgroundColor: ensureVec4(s.backgroundColor, [0.08, 0.09, 0.12, 1]),
+    // These optional settings were stripped on load (the minimum duration, the motion-blur shutter);
+    // B93 found it while adding the master limiter. Preserve each when it is a finite number.
+    ...(finiteNum(s.minimumDurationFrames) ? { minimumDurationFrames: s.minimumDurationFrames as number } : {}),
+    ...(finiteNum(s.shutterAngle) ? { shutterAngle: s.shutterAngle as number } : {}),
+    ...(finiteNum(s.shutterPhase) ? { shutterPhase: s.shutterPhase as number } : {}),
+    ...(finiteNum(s.motionBlurSamples) ? { motionBlurSamples: s.motionBlurSamples as number } : {}),
+    ...masterLimiterField(s.masterLimiter),
   };
+}
+
+function finiteNum(v: unknown): boolean {
+  return typeof v === 'number' && Number.isFinite(v);
+}
+
+/** B93: the master limiter settings, sanitized (absent / invalid = the default: on at -1 dBFS). */
+function masterLimiterField(v: unknown): { masterLimiter?: MasterLimiterSettings } {
+  if (!isObject(v)) return {};
+  const r = v as Record<string, unknown>;
+  const out: MasterLimiterSettings = {};
+  if (typeof r.enabled === 'boolean') out.enabled = r.enabled;
+  if (finiteNum(r.ceilingDb)) out.ceilingDb = Math.max(-24, Math.min(0, r.ceilingDb as number));
+  return Object.keys(out).length ? { masterLimiter: out } : {};
 }
 
 export function validateComposition(raw: unknown): Composition {

@@ -43,6 +43,7 @@ export function Toolbar() {
   const composition = useEditorStore((s) => s.composition);
   const setCompositionSetting = useEditorStore((s) => s.setCompositionSetting);
   const setCompositionSize = useEditorStore((s) => s.setCompositionSize);
+  const setMasterLimiter = useEditorStore((s) => s.setMasterLimiter);
   const selection = useEditorStore((s) => s.selection);
   const deselectAll = useEditorStore((s) => s.deselectAll);
   const selectLayer = useEditorStore((s) => s.selectLayer);
@@ -502,6 +503,18 @@ export function Toolbar() {
               <SettingRow label="Shutter °" value={composition.settings.shutterAngle ?? 180} onChange={(v) => setCompositionSetting('shutterAngle', Math.max(0, Math.min(360, v)))} suffix="deg" />
               <SettingRow label="Sh. Phase" value={composition.settings.shutterPhase ?? 0} onChange={(v) => setCompositionSetting('shutterPhase', Math.max(-360, Math.min(360, v)))} suffix="deg" />
               <SettingRow label="MB Samples" value={composition.settings.motionBlurSamples ?? 16} onChange={(v) => setCompositionSetting('motionBlurSamples', Math.max(2, Math.min(64, Math.round(v))))} />
+              {/* B93: the master limiter (preview + export run the same lookahead brickwall limiter). */}
+              <div className="flex items-center gap-1.5">
+                <label className="text-[10px] text-slate-500 w-14 flex-shrink-0">Limiter</label>
+                <button
+                  onClick={() => setMasterLimiter({ enabled: composition.settings.masterLimiter?.enabled === false })}
+                  title="A lookahead brickwall limiter on the master mix keeps the summed audio under the ceiling, in the preview and the exported file"
+                  className={`flex-1 text-[10px] py-1 rounded border transition-colors ${composition.settings.masterLimiter?.enabled !== false ? 'bg-accent-wash border-accent-dim text-accent' : 'bg-surface-3 border-hairline text-slate-400 hover:text-slate-200'}`}
+                >
+                  {composition.settings.masterLimiter?.enabled !== false ? 'On' : 'Off'}
+                </button>
+              </div>
+              <SettingRow label="Ceiling" value={composition.settings.masterLimiter?.ceilingDb ?? -1} onChange={(v) => setMasterLimiter({ ceilingDb: Math.max(-24, Math.min(0, v)) })} suffix="dBFS" />
               <SettingRow
                 label="Min Duration"
                 value={composition.settings.minimumDurationFrames ?? composition.settings.durationFrames}

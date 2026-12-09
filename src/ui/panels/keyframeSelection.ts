@@ -104,6 +104,15 @@ export function extractAnimatableProperties(layer: Layer): PropertyGroup[] {
     groups.push(audioGroup);
   }
 
+  // B93: a video clip's audio gain, once it exists (Inspector Volume or a key on "video.volume").
+  if (layer.type === 'video' && layer.video.volume) {
+    groups.push({
+      id: 'video-audio',
+      name: 'Audio',
+      tracks: [{ id: 'vid_vol', name: 'Volume', propertyPath: 'video.volume', property: layer.video.volume, groupId: 'video-audio' }],
+    });
+  }
+
   // B33/B47/B50 animated overrides (colour keyframes, glow / shadow / blur / effect params): listed once
   // they carry keyframes, so agent-built animation shows (and edits) in the timeline like any property.
   const anim = (layer as { animProps?: LayerAnimProps }).animProps;

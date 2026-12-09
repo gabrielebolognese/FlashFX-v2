@@ -214,6 +214,113 @@ per half cycle, the kick direction for 200 seeds, additive exactness outside the
 / named-ease / curved-path / separated / 0- and 1-key curves incl. a lone key on the rest frame or the end frame
 (also between frames), bit-identical rest from the end frame on, skipped layer types, and cameras: comp-plane
 points projected through `core/camera3d.ts` (`cameraFromParams`, built as `resolveActiveCamera` builds it) for the
-default two-node camera, a dollying two-node camera, a one-node camera and an angled two-node camera land at
-exactly `centre + (point - centre) x punch + offset` on every frame, and unchanged outside the window). No renderer change: the keys render through
+default two-node camera, a dollying two-node camera and a one-node camera land at exactly
+`centre + (point - centre) x punch + offset` on every frame, and unchanged outside the window; on an angled
+two-node camera the eye and aim move together and the aimed point kicks the right way, approximately). No renderer change: the keys render through
 the existing transform and motion-blur pipeline.
+
+## Audio toolkit: SFX synth, extract audio, video audio sync, clip gain, master limiter (B93)
+
+**What.** The sound side of an impact edit, made inside FlashFX:
+- **Generate Sound** (the SFX synth): six sounds synthesized by pure DSP (seeded house `mulberry32` noise, no
+  WebAudio needed to generate, so the same options always give the same samples):
+  | sound | what it is | hit point | presets |
+  |---|---|---|---|
+  | boom | sub boom: a pitch-swept sine (startHz -> endHz) with an exponential decay, a click and soft drive | its start | sub, cinematic, punch |
+  | riser | a rising tone (startHz -> endHz) + rising high-passed noise that swells into its end | its end | tension, short, long |
+  | whoosh | band-passed noise whose band sweeps up to its peak and back, travelling across the stereo field (centred at the peak) | its peak | medium, fast, slow |
+  | reverseTail | a Freeverb tail of an impact, or of a clip's own sound, played backwards so it swells INTO the hit | its end | medium, short, long |
+  | impact | a noise-burst transient with a low thump | its start | tight, heavy, bright |
+  | roomTone | steady pink / brown noise, low-passed, with a slow drift, at an RMS level | its start | room, air, rumble |
+
+  Each sound is written as a 48 kHz stereo 16-bit WAV and imported as an ordinary audio asset (media pool,
+  IndexedDB, `export_project`), so it plays, mixes, exports and reloads like an imported file. The start is padded
+  so the hit sits exactly on a frame boundary: a clip placed on a frame puts the hit on that frame within one
+  sample (the export proof measured 0.04 ms).
+- **Extract Audio**: what a video CLIP plays (its speed, reverse and Time Remap applied, the same render the
+  export uses) becomes its own audio asset, placed over the clip (same in / out, the clip's volume) while the clip
+  is muted, in one undo step. On a video ASSET, the whole sound (or a source-seconds range) becomes an asset.
+  Before B93, Extract Audio made an audio layer that pointed at the video asset and played nothing until the
+  video's lazy audio metadata existed.
+- **Video audio follows the picture.** The picture maps comp time to source time with `startOffset` in comp
+  frames scaled by speed, reverse, freeze and Time Remap (`core/timeRemap.ts`); preview and export used to play a
+  video's sound from `startOffset / sourceFrameRate` at the clip speed and ignored reverse / freeze / remap, so any
+  trimmed + sped-up, reversed or remapped clip drifted off its picture (the preview also re-seeked a sped-up clip
+  every 80 ms). Now one plan (`core/audio/videoAudio.ts`) built from the picture's own mapping drives both:
+  forward constant speed in 0.25..4 plays natively at that rate (a resample: pitch follows speed, in the preview
+  too, `preservesPitch = false`); reverse, Time Remap and extreme speeds render the clip's sound along the
+  picture's source time (cubic resampling, 3 ms fades around cuts); a frozen clip is silent (a still picture has
+  no sound, as in After Effects).
+- **Clip gain**: video clips get a keyframable volume (`video.volume`, linear 0..2 like an audio layer's; absent
+  = 1, so older projects sound the same).
+- **Master limiter**: a true lookahead brickwall limiter on the master mix (5 ms lookahead, stereo-linked, 80 ms
+  release, ceiling default -1 dBFS) in the export (over the rendered mix, replacing the DynamicsCompressor, which
+  added automatic make-up gain and could let a transient through during its attack) AND the preview (an
+  AudioWorklet running the same function, spliced between the master gain and the meters / speakers). Below the
+  ceiling it is bit-transparent.
+
+**Where.**
+- Media Pool > **Audio** tab > **Generate Sound** (also right-click the pool > Generate Sound): pick a sound and a
+  preset, tune the knobs (length, pitch, decay, pan travel, room size, level ...), a seed (dice = another
+  variation), **Preview**, then **Generate**; "Place with its hit on frame N" (default on) drops it so its hit lands
+  on the playhead. A reverse tail can be built from a clip on the timeline (its sound at the playhead).
+- Right-click a video clip > Video > **Extract Audio**; right-click a video asset in the pool > **Extract Audio**
+  (placed at the playhead).
+- Video layer > Inspector > **Volume** (the stopwatch keys it; the timeline shows an Audio > Volume lane once it
+  exists).
+- Toolbar > composition settings > **Limiter** On / Off + **Ceiling** (dBFS).
+
+**Agent.**
+- `agent.generateSound { options: { kind, preset?, seed?, lengthSec?, peakDb?, ...knobs, hitFrame?, volume?, name?,
+  sourceLayerId?, sourceFrame?, sourceAssetId?, sourceStartSec?, sourceEndSec? } }` -> `{ assetId, name,
+  durationSec, hitSec, hitFrames, params, layerId?, inPoint?, startOffset?, hitFrame? }`. Knobs: boom `startHz`
+  `endHz` `sweepSec` `decaySec` `click` `drive`; riser `startHz` `endHz` `noise` `curve`; whoosh `lowHz` `highHz`
+  `pan` (-1..1, 1 = left to right) `peakAt` (0.1..0.9); reverseTail `decaySec` `roomSize` `damping`; impact
+  `decaySec` `brightness` `thump`; roomTone `levelDb` (RMS) `lowpassHz` `movement` `color` (0 pink .. 1 brown).
+  `peakDb` sets the output peak (all but roomTone). With `hitFrame` an audio layer is placed so the hit lands on
+  it (near frame 0 the lead-in is skipped with the layer's startOffset); without it only the asset is made.
+  Reverse tail from a clip: `sourceLayerId` (video / audio layer) + `sourceFrame` (the comp frame of the sound to
+  reverse; default the clip start), or `sourceAssetId` + `sourceStartSec` / `sourceEndSec` (at most 1.5 s used).
+- `agent.extractAudio { target, options?: { startSec?, endSec?, frame?, muteVideo? } }`: target a video layer id
+  (render what it plays, place it over the clip, mute the clip; `muteVideo: false` = asset only) or a video / audio
+  asset id (`startSec` / `endSec` source seconds, `frame` places it).
+- `editor.placeAudioClip { assetId, opts?: { inPoint?, durationFrames?, startOffset?, name?, volume?,
+  fromVideoLayerId? } }` -> the new layer id (exact placement, one undo step).
+- `editor.setClipVolume { layerId, volume }` (audio or video; linear 0..2); key it with `editor.setKeyframes` path
+  `"video.volume"` / `"audio.volume"` (ducking, fades).
+- `editor.setMasterLimiter { patch: { enabled?, ceilingDb? } }` (composition `settings.masterLimiter`).
+- Feature id `audio.toolkit`. Recipe `impact-sound` (`mcp/recipes/impact-sound.json`): a reverse tail swelling
+  into the hit (synthetic, or from `tailFrom` = the shot's own sound), a sub boom and a crack on it, a whoosh
+  peaking `whooshLead` frames before it panned with the move. Pair with `impact-shake`, `shockwave-hit` and
+  `light-flash` on the same frame.
+
+**Limits.**
+- Speed changes pitch (a resample), as the export always did; there is no pitch-preserving time stretch.
+- A Time Remap piece faster than 8x is treated as a cut (silent, e.g. a hold jump) and one slower than 1/64x as a
+  freeze (silent); remapped audio is linear per comp frame (a bezier ease is followed frame by frame).
+- Two clips of the SAME video asset playing at once in the preview share one hidden `<video>` element (the
+  rendered path for reversed / remapped clips does not); the export mixes every clip independently.
+- Rendered clips (reverse / remap) decode the whole source's audio once (cached, bounded) before they sound in the
+  preview: the first play of such a clip can start silent for a moment while it decodes.
+- The limiter's ceiling is a sample peak, not a true (inter-sample) peak; AAC encoding can overshoot by a fraction
+  of a dB (the export proof measured -1.02 dBFS after AAC for a +6 dB stack).
+- When the browser has no AudioWorklet the preview plays unlimited (a console warning); the export still limits.
+- Precomp audio is still not mixed (EX3b, unchanged).
+
+**Proof.** Pure engines in `src/core/audio/`: `npm run verify:sfx-synth` (13 checks: presets / clamps / errors,
+determinism and seed sensitivity, exact lengths, peak and RMS normalisation, envelope shapes per kind, whoosh pan
+direction, the reverse tail ramps up into its end (synthetic and from a source at another sample rate), hit
+alignment to frame boundaries at 24 / 29.97 / 30 / 60 fps, purity); `npm run verify:limiter` (8: never exceeds the
+ceiling, the lookahead catches a single-sample transient by the gain not the clamp, bit-transparent below the
+ceiling, release, stereo link, latency, 128-sample streaming == offline, and the function rebuilt from its own
+source text (also from a minified bundle) gives identical samples); `npm run verify:video-audio` (10: the audio's
+source time lands in the source frame the real `resolveFrame` draws on every frame at 0.5x / 1x / 2x / 6x with a
+trimmed start and different source / comp fps, reversed, frozen, Time Remap with ease / freeze / backwards spans;
+rendered clicks land within one sample at 2x / 0.5x / reversed / 6x and through a remap; save / load). Browser:
+`npm run gpu:audio` (local, Chrome + ffmpeg; 11 checks through the real app and exporter: the preview AudioWorklet
+== the export limiter sample for sample and spliced into the live graph; a generated impact placed on frame 45
+lands there in the exported MP4 within 1 ms (0.04 ms), a reverse tail ends on frame 90, two stacked 0 dBFS impacts
+export at -1.02 dBFS; a synthetic clip with bursts at whole source seconds, trimmed to 0.5 s at 2x on frame 15,
+exports every burst on the picture's time within 1 ms, and reversed plays them backwards on time; Extract Audio
+of the reversed clip keeps them on time with the clip muted; the `impact-sound` recipe places its four sounds
+around the hit).

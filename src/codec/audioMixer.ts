@@ -1,6 +1,9 @@
 import type { Composition, AnimatableProperty } from '../core/types';
 import { evaluateNumber } from '../core/interpolation';
 import { mediaAssetManager } from '../engine/media/assetManager';
+import { computeSourceSchedule } from '../engine/audio/audioScheduleMath';
+import { videoAudioPlan, videoLayerAudioTiming, renderPlanAudio } from '../core/audio/videoAudio';
+import { limitChannels, DEFAULT_LIMITER } from '../core/audio/limiter';
 
 // Export audio target. mp4 needs AAC; 48 kHz stereo is the standard. Source
 // AudioBuffers at other rates/channel counts are resampled/up-mixed by the
@@ -26,17 +29,18 @@ export interface AudioMixResult {
 }
 
 /**
- * A single audible clip resolved to Web Audio scheduling parameters. This is the
- * pure, testable core of the mixer - it mirrors the preview scheduling math in
- * engine/media/audioPlayback.ts so exported audio matches what you hear.
+ * A single audible clip resolved to Web Audio scheduling parameters (export anchor: comp time 0 = context
+ * time 0). Audio layers and constant-speed video use the shared computeSourceSchedule (the same math the
+ * preview uses); reversed / remapped video is pre-rendered along the picture's source time
+ * (core/audio/videoAudio.ts) into a buffer that plays at 1x from the clip start.
  */
 interface AudibleSource {
   buffer: AudioBuffer;
-  when: number;         // context start time (s) = inPoint / frameRate
+  when: number;         // context start time (s)
   bufferOffset: number; // offset into the source buffer (s)
-  clipDuration: number; // clip length on the timeline (s)
+  stopAt: number;       // context time the clip ends (s) - independent of playbackRate
   playbackRate: number; // pitch (audio) or speed (video)
-  // Gain is either a constant (video) or sampled from keyframes (audio).
+  // Gain is either a constant or sampled from a keyframable volume.
   constantGain?: number;
   volumeProp?: AnimatableProperty;
   inPoint: number;      // frames - for keyframe sampling
@@ -88,6 +92,36 @@ export function compositionHasAudio(composition: Composition): boolean {
   });
 }
 
+/** The decoded channels of an AudioBuffer (views, not copies). */
+function channelsOf(buffer: AudioBuffer): Float32Array[] {
+  const out: Float32Array[] = [];
+  for (let c = 0; c < buffer.numberOfChannels; c++) out.push(buffer.getChannelData(c));
+  return out;
+}
+
+/** Wrap rendered stereo channels in an AudioBuffer at the export rate. */
+function toAudioBuffer(chs: [Float32Array<ArrayBuffer>, Float32Array<ArrayBuffer>]): AudioBuffer | null {
+  if (chs[0].length === 0) return null;
+  const buf = new AudioBuffer({ length: chs[0].length, numberOfChannels: 2, sampleRate: EXPORT_SAMPLE_RATE });
+  buf.copyToChannel(chs[0], 0);
+  buf.copyToChannel(chs[1], 1);
+  return buf;
+}
+
+/**
+ * Schedule one clip against the export anchor (comp 0 = context 0). A clip that starts before 0 starts at
+ * 0, advanced into its buffer (the old start(when < 0, offset) silently played from the clip's own start).
+ */
+function scheduleAt(clipStartSec: number, clipEndSec: number, startOffsetSec: number, rate: number, buffer: AudioBuffer):
+  { when: number; bufferOffset: number; stopAt: number } | null {
+  const sched = computeSourceSchedule(
+    { clipStartCompSec: clipStartSec, clipDurationCompSec: clipEndSec - clipStartSec, startOffsetSec, playbackRate: rate, bufferDurationSec: buffer.duration },
+    { anchorCompSec: 0, anchorClockTime: 0, masterRate: 1 },
+  );
+  if (!sched) return null;
+  return { when: sched.when, bufferOffset: sched.offset, stopAt: clipEndSec };
+}
+
 /**
  * Resolve every audible clip in the composition to scheduling parameters. Skips
  * layers with no decoded buffer, no audible range, or an offset past the buffer.
@@ -101,44 +135,42 @@ async function collectSources(composition: Composition, frameRate: number): Prom
     if (!layer.visible) continue;
     if (layer.trackId && muted.has(layer.trackId)) continue;
 
-    const clipDuration = (layer.outPoint - layer.inPoint) / frameRate;
-    if (clipDuration <= 0) continue;
-    const when = layer.inPoint / frameRate;
+    const clipStart = layer.inPoint / frameRate;
+    const clipEnd = layer.outPoint / frameRate;
+    if (clipEnd <= clipStart) continue;
 
     if (layer.type === 'audio' && !layer.audio.muted) {
       const buffer = await mediaAssetManager.ensureAudioBuffer(layer.audio.assetId);
       if (!buffer) continue;
-      const bufferOffset = Math.max(0, (layer.audio.startOffset ?? 0) / frameRate);
-      if (bufferOffset >= buffer.duration) continue;
       // Pitch is evaluated once at clip start, matching the preview (which sets a
       // constant playbackRate per clip rather than automating it).
       const pitch = evaluateNumber(layer.audio.pitch, layer.inPoint);
-      sources.push({
-        buffer,
-        when,
-        bufferOffset,
-        clipDuration,
-        playbackRate: clampRate(Math.pow(2, pitch / 12)),
-        volumeProp: layer.audio.volume,
-        inPoint: layer.inPoint,
-        outPoint: layer.outPoint,
-      });
+      const rate = clampRate(Math.pow(2, pitch / 12));
+      const at = scheduleAt(clipStart, clipEnd, Math.max(0, (layer.audio.startOffset ?? 0) / frameRate), rate, buffer);
+      if (!at) continue;
+      sources.push({ buffer, ...at, playbackRate: rate, volumeProp: layer.audio.volume, inPoint: layer.inPoint, outPoint: layer.outPoint });
     } else if (layer.type === 'video' && !layer.video.muted) {
-      const buffer = await mediaAssetManager.ensureAudioBuffer(layer.video.assetId);
-      if (!buffer) continue;
-      // Video source offset is expressed against the source's own frame rate.
-      const bufferOffset = Math.max(0, (layer.video.startOffset ?? 0) / layer.video.sourceFrameRate);
-      if (bufferOffset >= buffer.duration) continue;
-      sources.push({
-        buffer,
-        when,
-        bufferOffset,
-        clipDuration,
-        playbackRate: clampRate(layer.video.playbackRate || 1),
-        constantGain: 1.0, // video audio has no keyframeable volume (muted/unmuted only)
-        inPoint: layer.inPoint,
-        outPoint: layer.outPoint,
-      });
+      // B93: the audio follows the PICTURE's source time (startOffset in comp frames x speed, reverse,
+      // freeze, Time Remap), via the same plan the preview uses.
+      const remap = layer.video.timeRemap;
+      const plan = videoAudioPlan(videoLayerAudioTiming(layer, frameRate, remap ? (f) => evaluateNumber(remap, f) : undefined));
+      if (plan.mode === 'silent' || plan.segments.length === 0) continue;
+      const source = await mediaAssetManager.ensureAudioBuffer(layer.video.assetId);
+      if (!source) continue;
+      const gain = layer.video.volume ? { volumeProp: layer.video.volume } : { constantGain: 1.0 };
+      if (plan.mode === 'native') {
+        const seg = plan.segments[0];
+        const rate = clampRate(seg.rate);
+        const at = scheduleAt(clipStart, clipEnd, seg.srcStart, rate, source);
+        if (!at) continue;
+        sources.push({ buffer: source, ...at, playbackRate: rate, ...gain, inPoint: layer.inPoint, outPoint: layer.outPoint });
+      } else {
+        const rendered = toAudioBuffer(renderPlanAudio({ channels: channelsOf(source), sampleRate: source.sampleRate }, plan, EXPORT_SAMPLE_RATE));
+        if (!rendered) continue;
+        const at = scheduleAt(plan.clipStart, plan.clipEnd, 0, 1, rendered);
+        if (!at) continue;
+        sources.push({ buffer: rendered, ...at, playbackRate: 1, ...gain, inPoint: layer.inPoint, outPoint: layer.outPoint });
+      }
     }
   }
 
@@ -146,8 +178,8 @@ async function collectSources(composition: Composition, frameRate: number): Prom
 }
 
 /**
- * Program a gain node for one source. Constant for video; for keyframed audio
- * volume, sample per frame across the clip and ramp between values.
+ * Program a gain node for one source. Constant gain, or a keyframed volume
+ * sampled per frame across the clip with ramps between values.
  */
 function applyGain(gainParam: AudioParam, src: AudibleSource, frameRate: number): void {
   if (src.constantGain !== undefined) {
@@ -155,21 +187,23 @@ function applyGain(gainParam: AudioParam, src: AudibleSource, frameRate: number)
     return;
   }
   const prop = src.volumeProp!;
-  const startValue = clampVolume(evaluateNumber(prop, src.inPoint));
+  const startFrame = Math.max(src.inPoint, Math.round(src.when * frameRate));
+  const startValue = clampVolume(evaluateNumber(prop, startFrame));
   gainParam.setValueAtTime(startValue, src.when);
 
   // Static volume (0/1 keyframes) needs no automation curve.
   if (!prop.keyframes || prop.keyframes.length <= 1) return;
 
-  for (let f = src.inPoint + 1; f < src.outPoint; f++) {
+  for (let f = startFrame + 1; f < src.outPoint; f++) {
     gainParam.linearRampToValueAtTime(clampVolume(evaluateNumber(prop, f)), f / frameRate);
   }
 }
 
 /**
- * Render all audible clips to a single stereo mix via OfflineAudioContext, then
- * encode to AAC. Returns null when there's nothing to mix or AAC encoding isn't
- * available (caller falls back to a video-only export).
+ * Render all audible clips to a single stereo mix via OfflineAudioContext, run the
+ * master limiter over it (core/audio/limiter.ts, the same one the preview runs),
+ * then encode to AAC. Returns null audio when there's nothing to mix or AAC encoding
+ * isn't available (caller falls back to a video-only export).
  */
 export async function exportCompositionAudio(
   composition: Composition,
@@ -189,17 +223,11 @@ export async function exportCompositionAudio(
   const length = Math.ceil(durationSec * EXPORT_SAMPLE_RATE);
   const ctx = new OfflineAudioContext(EXPORT_CHANNELS, length, EXPORT_SAMPLE_RATE);
 
-  // Master bus with a gentle limiter so summed overlapping clips can't clip hard.
+  // Master bus. B93: no DynamicsCompressor any more (it added auto make-up gain and could still let a
+  // transient through during its attack); the true lookahead limiter runs over the rendered mix below.
   const master = ctx.createGain();
   master.gain.value = 1.0;
-  const limiter = ctx.createDynamicsCompressor();
-  limiter.threshold.value = -1;
-  limiter.knee.value = 0;
-  limiter.ratio.value = 20;
-  limiter.attack.value = 0.003;
-  limiter.release.value = 0.25;
-  master.connect(limiter);
-  limiter.connect(ctx.destination);
+  master.connect(ctx.destination);
 
   for (const src of sources) {
     const node = ctx.createBufferSource();
@@ -215,17 +243,37 @@ export async function exportCompositionAudio(
     // start()/stop() in context time bound the clip exactly, independent of
     // playbackRate - no reliance on the ambiguous start() duration argument.
     node.start(src.when, src.bufferOffset);
-    node.stop(src.when + src.clipDuration);
+    node.stop(src.stopAt);
   }
 
   const mix = await ctx.startRendering();
 
   if (signal?.aborted) throw new Error('Export cancelled');
 
+  const lim = masterLimiterOf(composition);
+  if (lim.enabled) applyMasterLimiter(mix, lim.ceilingDb);
+
   // Sources existed, so a null here means AAC encoding was unavailable/unsupported/empty - a genuine
   // drop the caller must surface (the export will be silent despite the comp having audio).
   const audio = await encodeToAac(mix, signal);
   return { audio, droppedForEncoding: audio === null };
+}
+
+/** The composition's master limiter (absent = on at -1 dBFS). */
+export function masterLimiterOf(composition: Composition): { enabled: boolean; ceilingDb: number } {
+  const m = composition.settings.masterLimiter;
+  return {
+    enabled: m?.enabled !== false,
+    ceilingDb: typeof m?.ceilingDb === 'number' && Number.isFinite(m.ceilingDb) ? Math.max(-24, Math.min(0, m.ceilingDb)) : DEFAULT_LIMITER.ceilingDb,
+  };
+}
+
+/** Limit a rendered mix in place (time-aligned, stereo-linked). */
+function applyMasterLimiter(mix: AudioBuffer, ceilingDb: number): void {
+  const chs = channelsOf(mix).slice(0, 2);
+  if (chs.length === 0) return;
+  const out = limitChannels(chs, mix.sampleRate, { ceilingDb });
+  for (let c = 0; c < out.length; c++) mix.copyToChannel(out[c], c);
 }
 
 /** Encode a rendered stereo mix to AAC via WebCodecs. Null if AAC is unavailable. */

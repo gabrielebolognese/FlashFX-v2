@@ -31,6 +31,10 @@ class VideoAudioPlayer {
     element.preload = 'metadata';
     element.muted = false;
     element.volume = 1;
+    // B93: speed changes pitch (a resample), exactly like the export mixer's AudioBufferSourceNode
+    // playbackRate, so a 2x clip sounds the same in preview and in the exported file.
+    element.preservesPitch = false;
+    (element as HTMLVideoElement & { webkitPreservesPitch?: boolean }).webkitPreservesPitch = false;
     element.style.display = 'none';
     document.body.appendChild(element);
 
@@ -66,19 +70,22 @@ class VideoAudioPlayer {
     return true;
   }
 
+  /**
+   * Keep the hidden element on the picture's source time. `targetTime` is the SOURCE second the picture
+   * shows now (core/audio/videoAudio.ts plan: startOffset in comp frames x speed); `playbackRate` is the
+   * clip speed. B93: the old target (comp time - layer start + startOffset / sourceFps) ignored speed, so
+   * a 2x clip was re-seeked every 80 ms and a trimmed clip started at the wrong source time.
+   */
   syncToPlayhead(
     assetId: string,
-    compositionTimeSec: number,
+    targetTime: number,
     isPlaying: boolean,
     playbackRate: number,
-    layerStartTimeSec: number,
-    sourceStartOffsetSec: number
   ): void {
     const record = this.players.get(assetId);
     if (!record) return;
 
     const el = record.element;
-    const targetTime = compositionTimeSec - layerStartTimeSec + sourceStartOffsetSec;
 
     if (targetTime < 0 || targetTime > el.duration) {
       if (!el.paused) el.pause();
@@ -131,6 +138,18 @@ class VideoAudioPlayer {
     if (!record) return;
     if (record.muted) return;
     record.gainNode.gain.value = Math.max(0, Math.min(2, volume));
+  }
+
+  /** B93: the clip's gain (0 when muted, else its volume 0..2), smoothed to avoid zipper noise. */
+  setGain(assetId: string, gain: number): void {
+    const record = this.players.get(assetId);
+    if (!record) return;
+    const g = Math.max(0, Math.min(2, gain));
+    record.muted = g === 0;
+    const param = record.gainNode.gain;
+    if (Math.abs(param.value - g) < 1e-4) return;
+    const ctx = record.gainNode.context;
+    try { param.setTargetAtTime(g, ctx.currentTime, 0.015); } catch { param.value = g; }
   }
 
   addRef(assetId: string): void {

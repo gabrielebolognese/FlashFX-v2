@@ -1,9 +1,14 @@
-import type { Composition, AudioLayer } from '../../core/types';
+import type { Composition, AudioLayer, VideoLayer } from '../../core/types';
 import { evaluateNumber } from '../../core/interpolation';
 import { mediaAssetManager } from './assetManager';
 import { videoAudioPlayer } from '../video/videoAudioPlayer';
 import { audioTransport } from '../audio/audioTransport';
 import { computeSourceSchedule } from '../audio/audioScheduleMath';
+import { videoAudioPlan, videoLayerAudioTiming, renderPlanAudio, videoAudioPlanKey, type VideoAudioPlan } from '../../core/audio/videoAudio';
+import { DEFAULT_LIMITER } from '../../core/audio/limiter';
+
+/** How many rendered (reversed / remapped) clip buffers stay cached. */
+const MAX_RENDERED_CLIPS = 8;
 
 export interface AudioDiagnostics {
   contextState: AudioContextState | 'uninitialized';
@@ -35,6 +40,13 @@ class AudioPlaybackEngine {
   private failedAssets = new Set<string>();
   private pendingAssets = new Set<string>();
   private bufferReadyUnsub: (() => void) | null = null;
+  /** B93: each video layer's audio plan, cached per layer object (immutable updates = a new object). */
+  private planCache = new WeakMap<VideoLayer, { fps: number; plan: VideoAudioPlan }>();
+  /** B93: rendered (reversed / remapped) clip buffers by plan key, LRU-bounded. */
+  private renderedClips = new Map<string, AudioBuffer>();
+  private renderingClips = new Set<string>();
+  /** The plan key each playing rendered video source was built from (a changed plan restarts it). */
+  private activeRenderedKeys = new Map<string, string>();
 
   private ensureContext(): AudioContext {
     // One shared context + master graph for audio layers AND video-clip audio.
@@ -93,15 +105,19 @@ class AudioPlaybackEngine {
     const ctx = this.ensureContext();
     const currentTime = currentFrame / frameRate;
 
+    // B93: the master limiter follows the composition (the export runs the same limiter).
+    const lim = composition.settings.masterLimiter;
+    audioTransport.setLimiter(lim?.enabled !== false, typeof lim?.ceilingDb === 'number' ? lim.ceilingDb : DEFAULT_LIMITER.ceilingDb);
+
     // Build track mute/hidden lookup
     const tracks = composition.tracks || [];
     const mutedTrackIds = new Set(tracks.filter((t) => t.muted || !t.visible).map((t) => t.id));
 
-    // Determine which AUDIO layers should be audible right now. Video layers are
-    // handled separately (reconcileVideoAudio) because their audio plays through
-    // <video> elements that must be re-synced/re-muted every frame, not just at
-    // clip activation.
+    // Determine which buffer sources should be audible right now: AUDIO layers, and VIDEO layers whose
+    // audio is pre-rendered (reversed / Time Remap / extreme speed - core/audio/videoAudio.ts). Other
+    // video audio plays through <video> elements re-synced every frame (reconcileVideoAudio).
     const shouldBeActive = new Set<string>();
+    const renderedVideo: { layer: VideoLayer; plan: VideoAudioPlan; key: string }[] = [];
 
     for (const layer of composition.layers) {
       if (!layer.visible) continue;
@@ -110,14 +126,20 @@ class AudioPlaybackEngine {
 
       if (layer.type === 'audio' && !layer.audio.muted) {
         shouldBeActive.add(layerKey(layer));
+      } else if (layer.type === 'video' && !layer.video.muted) {
+        const plan = this.planFor(layer, frameRate);
+        if (plan.mode !== 'rendered') continue;
+        const key = layerKey(layer);
+        shouldBeActive.add(key);
+        renderedVideo.push({ layer, plan, key });
       }
     }
 
-    // Stop sources for audio layers that are no longer active
+    // Stop sources that are no longer active, or whose rendered plan changed (e.g. the remap was edited).
     for (const key of this.activeKeys) {
-      if (!shouldBeActive.has(key)) {
-        this.stopSource(key);
-      }
+      if (!shouldBeActive.has(key)) { this.stopSource(key); continue; }
+      const rv = renderedVideo.find((r) => r.key === key);
+      if (rv && this.activeRenderedKeys.get(key) !== videoAudioPlanKey(rv.layer.video.assetId, rv.plan, ctx.sampleRate)) this.stopSource(key);
     }
 
     // Start sources for newly-active audio layers (one-shot AudioBufferSourceNodes)
@@ -134,9 +156,94 @@ class AudioPlaybackEngine {
       this.scheduleAudioLayer(layer, currentTime, currentFrame, frameRate, ctx);
     }
 
+    // Start rendered video audio (built on first use from the decoded source, then cached).
+    for (const rv of renderedVideo) {
+      if (this.activeKeys.has(rv.key)) continue;
+      this.scheduleRenderedVideo(rv.layer, rv.plan, rv.key, currentTime, currentFrame, ctx);
+    }
+
     // Reconcile video audio every frame (drift correction + live mute + pause
     // clips that left range).
     this.reconcileVideoAudio(composition, currentFrame, frameRate, mutedTrackIds);
+  }
+
+  /** B93: a video layer's audio plan (cached per layer object + fps). */
+  private planFor(layer: VideoLayer, frameRate: number): VideoAudioPlan {
+    const hit = this.planCache.get(layer);
+    if (hit && hit.fps === frameRate) return hit.plan;
+    const remap = layer.video.timeRemap;
+    const plan = videoAudioPlan(videoLayerAudioTiming(layer, frameRate, remap ? (f) => evaluateNumber(remap, f) : undefined));
+    this.planCache.set(layer, { fps: frameRate, plan });
+    return plan;
+  }
+
+  /**
+   * B93: play a reversed / remapped clip's audio: render it along the picture's source time from the
+   * decoded source (once per plan, cached), then schedule it like an audio layer at 1x from the clip
+   * start. While the source decodes the clip is silent; it starts as soon as the buffer is ready.
+   */
+  private scheduleRenderedVideo(layer: VideoLayer, plan: VideoAudioPlan, key: string, currentTime: number, currentFrame: number, ctx: AudioContext): void {
+    const planKey = videoAudioPlanKey(layer.video.assetId, plan, ctx.sampleRate);
+    const buffer = this.renderedClips.get(planKey);
+    if (!buffer) {
+      if (this.renderingClips.has(planKey)) return;
+      this.renderingClips.add(planKey);
+      void mediaAssetManager.ensureAudioBuffer(layer.video.assetId).then((source) => {
+        if (!source) { this.failedAssets.add(layer.video.assetId); return; }
+        const chs: Float32Array[] = [];
+        for (let c = 0; c < source.numberOfChannels; c++) chs.push(source.getChannelData(c));
+        const [L, R] = renderPlanAudio({ channels: chs, sampleRate: source.sampleRate }, plan, ctx.sampleRate);
+        if (L.length === 0) return;
+        const out = ctx.createBuffer(2, L.length, ctx.sampleRate);
+        out.copyToChannel(L, 0);
+        out.copyToChannel(R, 1);
+        this.renderedClips.set(planKey, out);
+        while (this.renderedClips.size > MAX_RENDERED_CLIPS) {
+          const oldest = this.renderedClips.keys().next().value;
+          if (oldest === undefined) break;
+          this.renderedClips.delete(oldest);
+        }
+        if (this.isPlaying && this.lastComposition) this.evaluateAndSchedule(this.lastComposition, this.lastFrame, this.lastFrameRate);
+      }).finally(() => { this.renderingClips.delete(planKey); });
+      return;
+    }
+    // LRU touch.
+    this.renderedClips.delete(planKey);
+    this.renderedClips.set(planKey, buffer);
+
+    const schedule = computeSourceSchedule(
+      {
+        clipStartCompSec: plan.clipStart,
+        clipDurationCompSec: plan.clipEnd - plan.clipStart,
+        startOffsetSec: 0,
+        playbackRate: 1,
+        bufferDurationSec: buffer.duration,
+      },
+      { anchorCompSec: currentTime, anchorClockTime: ctx.currentTime, masterRate: 1 }
+    );
+    if (!schedule) return;
+    const source = ctx.createBufferSource();
+    source.buffer = buffer;
+    const gain = ctx.createGain();
+    gain.gain.value = layer.video.volume ? Math.max(0, Math.min(2, evaluateNumber(layer.video.volume, currentFrame))) : 1;
+    source.connect(gain);
+    gain.connect(this.masterGain!);
+    try {
+      source.start(schedule.when, schedule.offset, schedule.duration);
+    } catch (err) {
+      console.warn(`[AudioEngine] Failed to start rendered video audio for layer "${layer.name}":`, err);
+      return;
+    }
+    this.sourceNodes.set(key, source);
+    this.gainNodes.set(key, gain);
+    this.activeKeys.add(key);
+    this.activeRenderedKeys.set(key, planKey);
+    source.onended = () => {
+      try { source.disconnect(); } catch { /* already gone */ }
+      try { gain.disconnect(); } catch { /* already gone */ }
+      if (this.sourceNodes.get(key) === source) this.sourceNodes.delete(key);
+      if (this.gainNodes.get(key) === gain) this.gainNodes.delete(key);
+    };
   }
 
   /**
@@ -146,7 +253,10 @@ class AudioPlaybackEngine {
    * each frame (drift correction), re-muted when the mute flag toggles mid-play,
    * and paused when a clip scrolls out of range. The old code only touched video
    * at clip activation, so video audio drifted, ignored live mute toggles, and
-   * kept playing after a trimmed clip ended.
+   * kept playing after a trimmed clip ended. B93: the target is the PICTURE's
+   * source time (the plan), and only forward constant-speed ('native') clips use
+   * the element; frozen clips are silent and reversed / remapped clips play a
+   * rendered buffer (scheduleRenderedVideo).
    */
   private reconcileVideoAudio(
     composition: Composition,
@@ -163,23 +273,18 @@ class AudioPlaybackEngine {
       if (layer.trackId && mutedTrackIds.has(layer.trackId)) continue;
       if (currentFrame < layer.inPoint || currentFrame >= layer.outPoint) continue;
 
+      const plan = this.planFor(layer, frameRate);
+      if (plan.mode !== 'native' || plan.segments.length === 0) continue;
+      const seg = plan.segments[0];
       const assetId = layer.video.assetId;
-      const layerStartTimeSec = layer.inPoint / frameRate;
-      const sourceStartOffsetSec = (layer.video.startOffset ?? 0) / layer.video.sourceFrameRate;
-
-      videoAudioPlayer.syncToPlayhead(
-        assetId,
-        currentTime,
-        this.isPlaying,
-        layer.video.playbackRate,
-        layerStartTimeSec,
-        sourceStartOffsetSec
-      );
-      videoAudioPlayer.setMuted(assetId, layer.video.muted);
+      videoAudioPlayer.syncToPlayhead(assetId, seg.srcStart + (currentTime - seg.compStart) * seg.rate, this.isPlaying, seg.rate);
+      const volume = layer.video.volume ? evaluateNumber(layer.video.volume, currentFrame) : 1;
+      videoAudioPlayer.setGain(assetId, layer.video.muted ? 0 : volume);
       stillActive.add(assetId);
     }
 
-    // Pause assets whose clips left range (or whose track was muted/hidden).
+    // Pause assets whose clips left range (or whose track was muted/hidden, or that are now silent /
+    // rendered instead).
     for (const assetId of this.activeVideoAssets) {
       if (!stillActive.has(assetId)) {
         videoAudioPlayer.pause(assetId);
@@ -275,6 +380,7 @@ class AudioPlaybackEngine {
     this.sourceNodes.delete(key);
     this.gainNodes.delete(key);
     this.activeKeys.delete(key);
+    this.activeRenderedKeys.delete(key);
     this.fadeAndStop(source, gain);
   }
 
@@ -332,17 +438,19 @@ class AudioPlaybackEngine {
     const now = this.context.currentTime;
 
     for (const layer of composition.layers) {
-      // Video volume/mute is applied in reconcileVideoAudio via videoAudioPlayer
-      // (its gain lives on the <video> element's node, not in this.gainNodes).
-      if (layer.type !== 'audio') continue;
+      // Native video volume/mute is applied in reconcileVideoAudio via videoAudioPlayer (its gain lives
+      // on the <video> element's node); rendered video audio has a gain node here like audio layers.
+      if (layer.type !== 'audio' && layer.type !== 'video') continue;
       const key = layerKey(layer);
       const gain = this.gainNodes.get(key);
       if (!gain) continue;
-      if (layer.audio.muted) {
+      const muted = layer.type === 'audio' ? layer.audio.muted : layer.video.muted;
+      if (muted) {
         gain.gain.setTargetAtTime(0, now, 0.02);
         continue;
       }
-      const volume = evaluateNumber(layer.audio.volume, currentFrame);
+      const prop = layer.type === 'audio' ? layer.audio.volume : layer.video.volume;
+      const volume = prop ? evaluateNumber(prop, currentFrame) : 1;
       gain.gain.setTargetAtTime(Math.max(0, Math.min(2, volume)), now, 0.02);
     }
   }
@@ -369,6 +477,7 @@ class AudioPlaybackEngine {
     this.sourceNodes.clear();
     this.gainNodes.clear();
     this.activeKeys.clear();
+    this.activeRenderedKeys.clear();
     for (const [source, gain] of pairs) {
       this.fadeAndStop(source, gain);
     }

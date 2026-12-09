@@ -1004,6 +1004,11 @@ export interface VideoLayer {
      */
     timeRemap?: AnimatableProperty;
     /**
+     * B93: gain of the clip's embedded audio (linear 0..2 like an audio layer's volume, keyframable).
+     * Absent = 1 (unity), so older projects sound the same.
+     */
+    volume?: AnimatableProperty;
+    /**
      * Frame Mix (frame blending): when true, a retimed/slowed clip cross-dissolves the two adjacent
      * source frames instead of hard-cutting to one, so slow motion doesn't stutter. Off = crisp
      * single-frame (the classic behaviour). Optical-flow interpolation is a separate feature.
@@ -1745,6 +1750,16 @@ export interface CompositionSettings {
   shutterAngle?: number;
   shutterPhase?: number;
   motionBlurSamples?: number;
+  /** B93: the lookahead brickwall limiter on the master mix (preview AND export). Absent = on at -1 dBFS. */
+  masterLimiter?: MasterLimiterSettings;
+}
+
+/** B93: master-bus limiter settings (core/audio/limiter.ts). */
+export interface MasterLimiterSettings {
+  /** false = no limiter (the summed mix can clip). Default true. */
+  enabled?: boolean;
+  /** Peak ceiling in dBFS (-24..0, default -1). */
+  ceilingDb?: number;
 }
 
 export interface AnchorEdge {

@@ -9,8 +9,15 @@
 // The first caller - video import OR play - lazily creates it (suspended until a
 // user gesture resumes it).
 
+import { createLimiterNode, updateLimiterNode } from './limiterNode';
+
 let ctx: AudioContext | null = null;
 let masterGain: GainNode | null = null;
+// B93: the master limiter (AudioWorklet) between the master gain and the analyser / output, so the VU
+// meters and the speakers hear the limited mix the export writes. Spliced in once the worklet loads.
+let limiterNode: AudioWorkletNode | null = null;
+let limiterEnabled = true;
+let limiterCeilingDb = -1;
 let masterAnalyser: AnalyserNode | null = null;
 let analyserL: AnalyserNode | null = null;
 let analyserR: AnalyserNode | null = null;
@@ -18,6 +25,7 @@ let analyserR: AnalyserNode | null = null;
 function ensure(): void {
   if (ctx && ctx.state !== 'closed') return;
   ctx = new AudioContext();
+  limiterNode = null;
   masterGain = ctx.createGain();
 
   masterAnalyser = ctx.createAnalyser();
@@ -32,8 +40,22 @@ function ensure(): void {
   analyserR.fftSize = 1024;
   analyserR.smoothingTimeConstant = 0.8;
 
-  // masterGain → analyser → destination, with a splitter tap for L/R VU meters.
+  // masterGain → [limiter] → analyser → destination, with a splitter tap for L/R VU meters.
   masterGain.connect(masterAnalyser);
+  const built = ctx;
+  void createLimiterNode(built, limiterEnabled, limiterCeilingDb).then((node) => {
+    if (!node || ctx !== built || !masterGain || !masterAnalyser) return;
+    try {
+      masterGain.disconnect(masterAnalyser);
+      masterGain.connect(node);
+      node.connect(masterAnalyser);
+      limiterNode = node;
+      updateLimiterNode(node, limiterEnabled, limiterCeilingDb);
+    } catch {
+      // Graph changed under us: keep the direct connection.
+      try { masterGain.connect(masterAnalyser); } catch { /* already connected */ }
+    }
+  });
   masterAnalyser.connect(splitter);
   splitter.connect(analyserL, 0);
   splitter.connect(analyserR, 1);
@@ -91,6 +113,17 @@ export const audioTransport = {
     const out = (ctx as AudioContext & { outputLatency?: number }).outputLatency ?? 0;
     const base = ctx.baseLatency ?? 0;
     return out > 0 ? out + base : base;
+  },
+  /** B93: master limiter settings (the composition's; absent = on at -1 dBFS). Cheap to call every frame. */
+  setLimiter(enabled: boolean, ceilingDb: number): void {
+    if (enabled === limiterEnabled && ceilingDb === limiterCeilingDb) return;
+    limiterEnabled = enabled;
+    limiterCeilingDb = ceilingDb;
+    if (limiterNode) updateLimiterNode(limiterNode, enabled, ceilingDb);
+  },
+  /** Whether the preview master limiter is live (the worklet loaded). */
+  hasLimiter(): boolean {
+    return limiterNode !== null;
   },
   /** Resume the shared context (call from a user gesture). Resolves to isRunning. */
   async resume(): Promise<boolean> {

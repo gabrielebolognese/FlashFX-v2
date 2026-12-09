@@ -431,6 +431,16 @@ Never leave real motion on linear (the default for `addKeyframe`), except progre
   footage, a precomp, the parent null of a shot or the camera (it pans eye + point of interest, so the 3D layers kick
   by the offset; no rotation rattle on a camera, it has no roll); not a layer on a motion path (shake its parent).
   Recipe `impact-shake`. Details: `docs/IMPACT-TOOLKIT.md`.
+- **Sound (B93).** `agent.generateSound { options: { kind, preset?, seed?, hitFrame?, ...knobs } }` synthesizes a
+  boom / riser / whoosh / reverseTail / impact / roomTone inside FlashFX (seeded, deterministic) as an audio asset;
+  with `hitFrame` it also places an audio layer so the sound's hit (boom / impact: its start; riser / reverse tail:
+  its end; whoosh: its peak) lands exactly on that frame. A reverse tail can be built from the shot's own sound:
+  `sourceLayerId` + `sourceFrame` (the gunshot frame). `agent.extractAudio { target }` turns a video clip's sound
+  (as it plays: speed / reverse / remap) into an audio asset + layer and mutes the clip; `editor.placeAudioClip`
+  places any audio asset at an exact frame; `editor.setClipVolume { layerId, volume }` (video clips too, linear 0..2,
+  keyframe `"video.volume"`); `editor.setMasterLimiter { patch: { ceilingDb } }` (on by default at -1 dBFS, preview and
+  export). Video audio now follows the picture (trim + speed, reverse, Time Remap; frozen = silent). Recipe
+  `impact-sound` = reverse swell into the hit + boom + crack + whoosh. Details: `docs/IMPACT-TOOLKIT.md`.
 - **Effects on text and shapes (B57).** `agent.applyLayerEffects { layerId, effects: [{ effect, params? }], mode? }`
   puts an effect stack on any visual layer. A text / shape layer is first nested in a precomp
   (it stays editable inside: `editor.enterPrecomp { compositionId }`), and the stack runs on the precomp

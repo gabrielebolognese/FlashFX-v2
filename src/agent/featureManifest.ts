@@ -49,6 +49,8 @@ export type AgentHelperMethod =
   | 'importProject'
   | 'importImage'
   | 'importMedia'
+  | 'generateSound'
+  | 'extractAudio'
   | 'importFont'
   | 'seek'
   | 'play'
@@ -98,6 +100,7 @@ export type FeatureArea =
   | 'camera-2.5d'
   | 'captions'
   | 'media'
+  | 'audio'
   | 'export'
   | 'templates';
 
@@ -656,6 +659,25 @@ export const AGENT_ACTIONS: readonly AgentActionSpec[] = [
     params: [{ name: 'assetId', type: 'string' }, { name: 'x', type: 'number' }, { name: 'y', type: 'number' }, { name: 'playbackMode', type: 'string', optional: true }] },
   { id: 'editor.addAudioFromAsset', store: 'editor', method: 'addAudioFromAsset', undoable: true,
     description: 'Place an already-imported audio asset as an audio layer from frame 0 (its clip spans the audio duration).', params: [{ name: 'assetId', type: 'string' }] },
+  { id: 'editor.placeAudioClip', store: 'editor', method: 'placeAudioClip', undoable: true,
+    returns: 'the new layer id, or null when the asset has no audio metadata',
+    description: 'Place an imported audio asset as an audio layer at an exact time in one undo step (B93): inPoint (comp frame the clip starts), durationFrames (default: the rest of the asset), startOffset (frames of the sound to skip), name, volume (linear 0..2). With fromVideoLayerId the new layer takes that video clip\'s volume and the clip is muted in the same step (what agent.extractAudio does).',
+    params: [{ name: 'assetId', type: 'string' }, { name: 'opts', type: '{ inPoint?: number; durationFrames?: number; startOffset?: number; name?: string; volume?: number; fromVideoLayerId?: string }', optional: true }] },
+  { id: 'editor.setClipVolume', store: 'editor', method: 'setClipVolume', undoable: true,
+    description: 'Audio gain of a clip (B93), linear 0..2 (1 = unity, 0.5 = -6 dB, 2 = +6 dB): an audio layer\'s volume, or a VIDEO layer\'s embedded audio (video.volume, created on first use; before B93 it was fixed at 1). Keyframe it with editor.setKeyframes path "audio.volume" / "video.volume" (ducking, fades). Preview and export both apply it.',
+    params: [LAYER_ID, { name: 'volume', type: 'number', description: 'linear 0..2' }] },
+  { id: 'editor.setMasterLimiter', store: 'editor', method: 'setMasterLimiter', undoable: true,
+    description: 'The master limiter on the mix (B93): a true lookahead brickwall limiter (5 ms lookahead, stereo-linked, 80 ms release) that keeps the summed mix under the ceiling in the preview AND the exported file (the same code runs in both). On by default at -1 dBFS; enabled false lets the mix clip.',
+    params: [{ name: 'patch', type: '{ enabled?: boolean; ceilingDb?: number }', description: 'ceilingDb -24..0 dBFS (default -1)' }] },
+  { id: 'agent.generateSound', store: 'agent', method: 'generateSound', undoable: true,
+    returns: '{ assetId, name, durationSec, hitSec, hitFrames, params, layerId?, inPoint?, startOffset?, hitFrame? }',
+    description: 'Generate a sound effect inside FlashFX (B93 SFX synth: pure seeded DSP, the same options always give the same sound) and import it as an audio asset (a WAV in the media pool, saved with the project). Kinds: boom (sub boom: pitch-swept sine + click, exponential decay), riser (rising tone + noise that swells into its end), whoosh (band-passed noise sweep panned across the stereo field), reverseTail (a reverb tail played backwards so it swells INTO the hit; from a synthetic hit or from a clip\'s own sound), impact (noise-burst transient + thump), roomTone (steady shaped noise). Each sound has a hit point (boom / impact / room tone: its start; riser / reverse tail: its end; whoosh: its peak), aligned to a frame boundary; pass hitFrame to also place an audio layer so the hit lands exactly on that frame (one undo step). Without hitFrame only the asset is created (place it with editor.placeAudioClip).',
+    params: [{ name: 'options', type: '{ kind: "boom" | "riser" | "whoosh" | "reverseTail" | "impact" | "roomTone"; preset?: string; seed?: number; lengthSec?: number; peakDb?: number; startHz?: number; endHz?: number; sweepSec?: number; decaySec?: number; click?: number; drive?: number; noise?: number; curve?: number; lowHz?: number; highHz?: number; pan?: number; peakAt?: number; roomSize?: number; damping?: number; brightness?: number; thump?: number; levelDb?: number; lowpassHz?: number; movement?: number; color?: number; hitFrame?: number; volume?: number; name?: string; sourceLayerId?: string; sourceFrame?: number; sourceAssetId?: string; sourceStartSec?: number; sourceEndSec?: number }',
+      description: 'Presets: boom sub / cinematic / punch; riser tension / short / long; whoosh medium / fast / slow; reverseTail medium / short / long; impact tight / heavy / bright; roomTone room / air / rumble (the first is the default). Knobs override the preset: lengthSec, peakDb (output peak dBFS; roomTone uses levelDb RMS), boom startHz / endHz / sweepSec / decaySec / click / drive, riser startHz / endHz / noise 0..1 / curve, whoosh lowHz / highHz / pan -1..1 (1 = left to right, -1 = right to left) / peakAt 0.1..0.9, reverseTail decaySec / roomSize / damping, impact decaySec / brightness / thump, roomTone levelDb / lowpassHz / movement / color (0 pink .. 1 brown). reverseTail from a clip: sourceLayerId (video / audio layer) + sourceFrame (the comp frame of the sound to reverse, e.g. the gunshot; default the clip start) or sourceAssetId + sourceStartSec / sourceEndSec (at most 1.5 s is used). hitFrame: place the sound so its hit lands on this comp frame; volume 0..2 for that layer.' }] },
+  { id: 'agent.extractAudio', store: 'agent', method: 'extractAudio', undoable: true,
+    returns: '{ assetId, name, durationSec, layerId?, mutedVideo? }',
+    description: 'Extract audio as its own audio asset (B93; before, Extract Audio made a layer pointing at the video and played nothing until its metadata loaded). Target a VIDEO LAYER: the asset is exactly what the clip plays (its speed, reverse and Time Remap applied, like the export), an audio layer is placed over the clip (same in / out, the clip\'s volume) and the clip is muted, in one undo step (muteVideo: false keeps it audible and skips the layer). Target a video / audio ASSET id: the asset\'s sound from startSec to endSec (source seconds, default all of it) becomes a new asset; frame places it as an audio layer starting at that comp frame.',
+    params: [{ name: 'target', type: 'string', description: 'a video layer id, or a video / audio asset id' }, { name: 'options', type: '{ startSec?: number; endSec?: number; frame?: number; muteVideo?: boolean }', optional: true }] },
   { id: 'editor.fitLayerToCanvas', store: 'editor', method: 'fitLayerToCanvas', undoable: true,
     description: 'Scale an image/video layer to fit the canvas.', params: [LAYER_ID] },
 
@@ -1116,6 +1138,11 @@ export const AGENT_FEATURES: readonly AgentFeature[] = [
     description: 'Import files (drag & drop or toolbar) into the media pool; WebCodecs decode.',
     ui: 'Canvas toolbar > Image / Video; drag files onto the canvas; Media Pool', actions: ['agent.importImage', 'agent.importMedia'], status: 'shipped',
     notes: 'Headless: agent.importMedia imports video (MP4, MOV, WebM, MKV), audio (MP3, WAV, M4A, AAC, OGG, FLAC) and images (MCP: import_media {path}, which streams big files in chunks); agent.importImage is the image-only shortcut (MCP: import_image). Place with editor.addVideoFromAsset / editor.addAudioFromAsset / editor.addImageFromAsset.' },
+  { id: 'audio.toolkit', area: 'audio', name: 'Audio toolkit: SFX synth, extract audio, video audio sync, clip gain, master limiter',
+    description: 'B93. Generate Sound: boom, riser, whoosh, reverse tail, impact and room tone synthesized inside FlashFX (seeded, deterministic) as audio assets whose hit point sits on a frame. Extract Audio: a clip\'s sound (speed / reverse / remap applied) or a range of any asset as its own audio asset. Video audio now follows the picture: trimmed / sped-up clips play the source time their picture shows, reversed and Time Remapped clips play their audio backwards / along the curve, frozen clips are silent. Video clips get a keyframable volume. The master mix runs through a true lookahead brickwall limiter (default -1 dBFS) in the preview and the exported file alike.',
+    ui: 'Media Pool > Audio tab > Generate Sound (or right-click the pool > Generate Sound); right-click a video clip > Video > Extract Audio, or a video asset > Extract Audio; video layer > Inspector > Volume (stopwatch keys it); Toolbar > composition settings > Limiter',
+    actions: ['agent.generateSound', 'agent.extractAudio', 'editor.placeAudioClip', 'editor.setClipVolume', 'editor.setMasterLimiter', 'editor.setKeyframes'], status: 'shipped',
+    notes: 'Sounds are 48 kHz stereo 16-bit WAVs (importAudio), saved with the project. Speed resamples (pitch follows speed, preview and export alike); reverse / Time Remap / a speed outside 0.25..4 render the clip\'s audio along the picture\'s source time (3 ms fades around cuts; a remap piece faster than 8x is a cut, slower than 1/64x a freeze, both silent). Freeze frame = silence (as in After Effects). Video volume path "video.volume" (linear 0..2). Limiter: 5 ms lookahead, stereo-linked, 80 ms release, sample-peak (not true-peak) ceiling; settings.masterLimiter { enabled, ceilingDb }. Pure engines: src/core/audio/sfxSynth.ts (npm run verify:sfx-synth), limiter.ts (verify:limiter), videoAudio.ts (verify:video-audio); browser export check npm run gpu:audio. Recipe impact-sound.' },
   { id: 'media.place', area: 'media', name: 'Place imported media',
     description: 'Put an imported asset on the canvas and fit it.', ui: 'Drag from the Media Pool',
     actions: ['editor.addImageFromAsset', 'editor.addVideoFromAsset', 'editor.addAudioFromAsset', 'editor.fitLayerToCanvas'], status: 'shipped' },
