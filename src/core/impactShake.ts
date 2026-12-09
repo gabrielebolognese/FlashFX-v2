@@ -7,7 +7,9 @@ import { evalScalarKeyframes } from './separateDimensions';
 // seeded noise plus a recoil kick in a chosen direction, rotation gets its own noise, scale an optional
 // punch. Everything is ADDITIVE on top of the layer's existing animation: the existing curve is
 // evaluated per frame (core/keyframeEval, the exact curve the renderer draws) and the shake offset is
-// added; outside the shake window the curve is untouched.
+// added; outside the shake window the curve is untouched. On a camera the eye (and a two-node camera's
+// point of interest) pans the other way so the picture kicks in `direction`; a camera has no roll, so
+// it gets no rotation rattle.
 //
 // Timing: `startFrame` is the HIT frame. The layer is at rest on the frame before it (a rest key), fully
 // kicked on startFrame, and back exactly on its own curve at startFrame + durationFrames (the envelope
@@ -300,7 +302,9 @@ export function bakeAdditive(
     });
   // A lone key shows the property's default BEFORE its frame; once the bake adds keys after it, the
   // list would hold the key's value there instead. A hold key one frame earlier keeps the default.
-  if (n === 1 && sorted[0].frame < lo) {
+  // `<=`: a lone key exactly on the window start (the rest frame) becomes the first baked key, so the
+  // frames before it need the same guard.
+  if (n === 1 && sorted[0].frame <= lo) {
     const before = sample(sorted[0].frame - 1);
     const v = sorted[0].value;
     const same = typeof before === 'number' ? before === v : typeof v !== 'number' && before[0] === v[0] && before[1] === v[1];
@@ -317,24 +321,46 @@ function asVec2(v: number | Vec2): Vec2 {
   return typeof v === 'number' ? [v, v] : v;
 }
 
-/** Position: add the (dx, dy) offset, on the combined curve or on each separated axis. */
-export function shakePosition(prop: AnimatableProperty, r: ResolvedImpactShake, sign = 1): AnimatableProperty {
-  const at = (f: number) => impactShakeAt(r, f);
+/** Position: add the (dx, dy) offset times `sign x gain(frame)`, on the combined curve or on each
+ *  separated axis. `gain` (default 1) converts picture px to the property's units (a camera's world px). */
+export function shakePosition(prop: AnimatableProperty, r: ResolvedImpactShake, sign = 1, gain?: (frame: number) => number): AnimatableProperty {
+  const k = (f: number) => sign * (gain ? gain(f) : 1);
   if (prop.separated) {
     const def = asVec2(prop.defaultValue);
     return {
       ...prop,
-      keyframesX: bakeAdditive(prop.keyframesX, r.restFrame, r.endFrame, (f) => evalScalarKeyframes(prop.keyframesX, def[0], f) + sign * at(f).dx),
-      keyframesY: bakeAdditive(prop.keyframesY, r.restFrame, r.endFrame, (f) => evalScalarKeyframes(prop.keyframesY, def[1], f) + sign * at(f).dy),
+      keyframesX: bakeAdditive(prop.keyframesX, r.restFrame, r.endFrame, (f) => evalScalarKeyframes(prop.keyframesX, def[0], f) + k(f) * impactShakeAt(r, f).dx),
+      keyframesY: bakeAdditive(prop.keyframesY, r.restFrame, r.endFrame, (f) => evalScalarKeyframes(prop.keyframesY, def[1], f) + k(f) * impactShakeAt(r, f).dy),
     };
   }
   return {
     ...prop,
     keyframes: bakeAdditive(prop.keyframes, r.restFrame, r.endFrame, (f) => {
       const b = asVec2(evaluateKeyframed(prop, f));
-      const s = at(f);
-      return [b[0] + sign * s.dx, b[1] + sign * s.dy];
+      const s = impactShakeAt(r, f);
+      const g = k(f);
+      return [b[0] + g * s.dx, b[1] + g * s.dy];
     }),
+  };
+}
+
+/**
+ * World px a camera must move per picture px for a card on the comp plane (z = 0): a card at depth D
+ * in front of a camera of zoom Z moves Z / D screen px per world px, so the camera moves D / Z.
+ * D = |eye z| (the eye's distance to the comp plane), Z = the zoom as rendered (the punch included when
+ * the shake keys it). The default camera (eye at -zoom) gives 1, unpunched. A degenerate camera
+ * (eye on the plane, no zoom) falls back to 1.
+ */
+export function cameraShakeGain(layer: Layer, r: ResolvedImpactShake, punchesZoom: boolean): (frame: number) => number {
+  if (layer.type !== 'camera') return () => 1;
+  const posZ = layer.transform.positionZ;
+  const zoom = layer.camera.zoom;
+  return (f) => {
+    const zv = posZ ? evaluateKeyframed(posZ, f) : 0;
+    const d = Math.abs(typeof zv === 'number' ? zv : zv[0]);
+    const zb = evaluateKeyframed(zoom, f);
+    const z = (typeof zb === 'number' ? zb : zb[0]) * (punchesZoom ? impactShakeAt(r, f).scale : 1);
+    return d >= 1 && z > 1e-6 && Number.isFinite(d / z) ? d / z : 1;
   };
 }
 
@@ -367,40 +393,70 @@ export interface ImpactShakeLayerResult {
   channels: string[];
   /** Why the layer was left alone, if it was. */
   skipped?: string;
+  /** Things the caller should tell the user (a channel that could not apply, a caveat). */
+  notes?: string[];
 }
+
+const CAMERA_NO_ROLL = 'a camera has no roll (its Z rotation does not turn the picture), so the rotation rattle was not keyed: shake the 3D layers or their parent null for a roll';
 
 /**
  * Apply the shake to one layer (pure; returns a new layer). Position (when amplitude or recoil),
- * rotation (when rotation), scale (when scalePunch; on a camera its zoom). On a camera the eye moves
- * the opposite way, so the PICTURE kicks in `direction` like on any other layer. Audio and
- * adjustment layers (no spatial transform) are skipped.
+ * rotation (when rotation), scale (when scalePunch). Audio and adjustment layers (no spatial
+ * transform) are skipped.
+ *
+ * A camera pans the other way so the PICTURE kicks in `direction`: the eye moves by -offset x
+ * {@link cameraShakeGain} (so a card on the comp plane moves by exactly the offset on screen), and on a
+ * two-node camera the point of interest moves with it (otherwise the eye would orbit a fixed aim
+ * point and the picture would only skew). The scale punch drives the zoom. The rotation rattle is
+ * NOT keyed on a camera: the camera has no roll (see CAMERA_NO_ROLL), and the result's `notes` says so.
  */
 export function applyImpactShakeToLayer(layer: Layer, r: ResolvedImpactShake): ImpactShakeLayerResult {
   if (layer.type === 'audio') return { layer, channels: [], skipped: 'audio layers have no picture to shake' };
   if (layer.type === 'adjustment') return { layer, channels: [], skipped: 'adjustment layers have no spatial transform: shake the layers below, a parent null or the camera' };
   if (!('transform' in layer) || !layer.transform) return { layer, channels: [], skipped: 'no transform' };
-  const isCamera = layer.type === 'camera';
-  const sign = isCamera ? -1 : 1;
   const channels: string[] = [];
+  const notes: string[] = [];
+  const moves = r.amplitude !== 0 || r.recoil !== 0;
+
+  if (layer.type === 'camera') {
+    const gain = cameraShakeGain(layer, r, r.scalePunch !== 0);
+    let transform = layer.transform;
+    let camera = layer.camera;
+    if (moves) {
+      transform = { ...transform, position: shakePosition(transform.position, r, -1, gain) };
+      channels.push('transform.position');
+      if (camera.mode === 'two-node') {
+        camera = { ...camera, pointOfInterest: shakePosition(camera.pointOfInterest, r, -1, gain) };
+        channels.push('camera.pointOfInterest');
+      }
+      if (camera.spatialTangents && camera.spatialTangents.length > 0) {
+        notes.push('the camera eye follows a smooth spatial path; the shake was added to its straight keyframe curve, so inside the shake window the eye leaves that path (the path tangents no longer line up there)');
+      }
+    }
+    if (r.scalePunch !== 0) {
+      camera = { ...camera, zoom: shakeMultiply(camera.zoom, r) };
+      channels.push('camera.zoom');
+    }
+    if (r.rotation !== 0) notes.push(CAMERA_NO_ROLL);
+    if (channels.length === 0) {
+      return { layer, channels, skipped: r.rotation !== 0 ? 'a camera has no roll and the position / zoom amounts are 0' : 'every amount is 0' };
+    }
+    return { layer: { ...layer, transform, camera }, channels, ...(notes.length ? { notes } : {}) };
+  }
+
   let transform = layer.transform;
-  if (r.amplitude !== 0 || r.recoil !== 0) {
-    transform = { ...transform, position: shakePosition(transform.position, r, sign) };
+  if (moves) {
+    transform = { ...transform, position: shakePosition(transform.position, r) };
     channels.push('transform.position');
   }
   if (r.rotation !== 0) {
-    transform = { ...transform, rotation: shakeNumberAdd(transform.rotation, r, (s) => sign * s.rotation) };
+    transform = { ...transform, rotation: shakeNumberAdd(transform.rotation, r, (s) => s.rotation) };
     channels.push('transform.rotation');
   }
-  let next: Layer = { ...layer, transform };
   if (r.scalePunch !== 0) {
-    if (next.type === 'camera') {
-      next = { ...next, camera: { ...next.camera, zoom: shakeMultiply(next.camera.zoom, r) } };
-      channels.push('camera.zoom');
-    } else {
-      next = { ...next, transform: { ...next.transform, scale: shakeMultiply(next.transform.scale, r) } };
-      channels.push('transform.scale');
-    }
+    transform = { ...transform, scale: shakeMultiply(transform.scale, r) };
+    channels.push('transform.scale');
   }
   if (channels.length === 0) return { layer, channels, skipped: 'every amount is 0' };
-  return { layer: next, channels };
+  return { layer: { ...layer, transform }, channels };
 }

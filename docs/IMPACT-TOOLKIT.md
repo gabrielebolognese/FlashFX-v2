@@ -176,9 +176,18 @@ sits in its Inspector panel under the 3D view. One undo step.
   frame for a full impact.
 
 **Targets.** Any visual layer: video, image, text, shape, precomp, a group / null that parents the shot (a
-"camera null": everything hanging on it shakes), and a camera layer (its eye moves the opposite way so the
-PICTURE kicks in `direction`; the scale punch drives its zoom). Audio, adjustment (no spatial transform) and
+"camera null": everything hanging on it shakes), and a camera layer. Audio, adjustment (no spatial transform) and
 locked layers are skipped and listed in `skipped`.
+
+**On a camera.** The camera PANS the other way so the picture kicks in `direction`: its eye moves, and on a
+two-node camera (every camera the app creates) its point of interest moves with it by the same amount, so the aim
+does not swing (moving only the eye would orbit a fixed aim point and the picture would just skew). The move is
+scaled by the eye's distance to the comp plane over the zoom (`|eye z| / zoom`, the zoom as punched), so a card on
+the comp plane (z = 0) moves by exactly the offset on screen at any dolly distance; nearer cards move more,
+farther ones less (parallax). The scale punch drives the zoom (it scales the picture about the frame centre).
+Keyed channels: `transform.position`, `camera.pointOfInterest` (two-node only), `camera.zoom`. A camera has no
+roll, so the rotation rattle is NOT keyed on a camera and `notes` says so (shake the 3D layers or their parent
+null for a roll). Only 3D layers are seen through the camera; 2D layers ignore it, as in After Effects.
 
 **How it keys.** One linear key per frame from `startFrame - 1` to `startFrame + durationFrames` holding the
 layer's own curve (`core/keyframeEval.ts`, the exact curve the renderer draws) plus the shake. Keys outside are
@@ -194,10 +203,17 @@ positions get keys on each axis.
   ramp, and the old keys inside it are replaced by the baked ones (undo restores them).
 - Re-applying on the same frames shakes the already-shaken curve (it adds up); undo first to re-roll a shake.
 - Expressions on the shaken property still apply on top of the keys.
+- Camera: exact for a camera facing the comp plane; on a tilted camera the pan follows the world X / Y axes, so
+  the kick direction on screen is only approximate. A camera whose eye follows a smooth spatial path
+  (`spatialTangents`) gets the shake on its straight keyframe curve: inside the window the eye leaves the smooth
+  path (the result's `notes` says so).
 
-**Proof.** Pure engine `src/core/impactShake.ts`; `npm run verify:impact-shake` (26 checks: presets and clamps,
+**Proof.** Pure engine `src/core/impactShake.ts`; `npm run verify:impact-shake` (31 checks: presets and clamps,
 the decay envelope bound, determinism and frame purity, independent X / Y / rotation streams, one zero crossing
 per half cycle, the kick direction for 200 seeds, additive exactness outside the window on linear / hold / bezier
-/ named-ease / curved-path / separated / 0- and 1-key curves (also between frames), bit-identical rest from the
-end frame on, camera inversion + zoom punch, skipped layer types). No renderer change: the keys render through
+/ named-ease / curved-path / separated / 0- and 1-key curves incl. a lone key on the rest frame or the end frame
+(also between frames), bit-identical rest from the end frame on, skipped layer types, and cameras: comp-plane
+points projected through `core/camera3d.ts` (`cameraFromParams`, built as `resolveActiveCamera` builds it) for the
+default two-node camera, a dollying two-node camera, a one-node camera and an angled two-node camera land at
+exactly `centre + (point - centre) x punch + offset` on every frame, and unchanged outside the window). No renderer change: the keys render through
 the existing transform and motion-blur pipeline.

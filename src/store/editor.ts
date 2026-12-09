@@ -5559,6 +5559,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       const res = applyImpactShakeToLayer(l, r);
       if (res.skipped) { skipped.push({ layerId: l.id, reason: res.skipped }); return l; }
       done.push({ layerId: l.id, channels: res.channels });
+      for (const note of res.notes ?? []) notes.push(`${l.name}: ${note}`);
       if (res.channels.includes('transform.position') && (oldComp.motionPaths ?? []).some((p) => p.layerId === l.id && p.nodes.length >= 2)) {
         notes.push(`${l.name}: its position follows a motion path, which overrides position keys; shake a parent null or the camera instead (rotation / scale keys still apply)`);
       }

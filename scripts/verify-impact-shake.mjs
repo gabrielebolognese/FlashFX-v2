@@ -3,7 +3,8 @@
 // renderer draws) and asserts with node:assert: presets / clamps, decay envelope, determinism, recoil
 // direction, frequency, additive over existing keys (exact outside the window, also between frames,
 // across linear / hold / bezier / named-ease / spatial / separated / 0- and 1-key curves), settles
-// exactly to rest, camera handling, purity.
+// exactly to rest, cameras (comp-plane points projected through core/camera3d for two-node, dollying,
+// one-node and angled cameras: the picture kicks by the offset in `direction`), purity.
 //   node scripts/verify-impact-shake.mjs   (or: npm run verify:impact-shake)
 
 import { build } from 'esbuild';
@@ -26,13 +27,19 @@ try {
   const outfile = join(tmp, 'impactShake.mjs');
   await build({
     stdin: {
-      contents: "export * from './src/core/impactShake.ts'; export { evaluateKeyframed } from './src/core/keyframeEval.ts';",
+      contents: [
+        "export * from './src/core/impactShake.ts';",
+        "export { evaluateKeyframed } from './src/core/keyframeEval.ts';",
+        "export { cameraFromParams, forwardVector } from './src/core/camera3d.ts';",
+        "export { transformPoint } from './src/core/mat4.ts';",
+        "export { createCameraLayer } from './src/core/factory.ts';",
+      ].join(' '),
       resolveDir: process.cwd(), loader: 'ts', sourcefile: 'entry.ts',
     },
     bundle: true, format: 'esm', platform: 'node', outfile, logLevel: 'silent',
   });
   const M = await import(pathToFileURL(outfile).href);
-  const { resolveImpactShake, impactShakeAt, bakeAdditive, shakePosition, shakeNumberAdd, shakeMultiply, applyImpactShakeToLayer, evaluateKeyframed, IMPACT_SHAKE_PRESETS } = M;
+  const { resolveImpactShake, impactShakeAt, bakeAdditive, shakePosition, shakeNumberAdd, shakeMultiply, applyImpactShakeToLayer, evaluateKeyframed, IMPACT_SHAKE_PRESETS, cameraFromParams, forwardVector, transformPoint, createCameraLayer } = M;
   const CTX = { fps: 30, compWidth: 1080, compHeight: 1920 };
   const R = (opts, ctx = CTX) => resolveImpactShake(opts, ctx);
   const asV = (v) => (typeof v === 'number' ? [v, v] : v);
@@ -203,6 +210,24 @@ try {
     const out = shakePosition(orig, r20);
     assertAdditive(orig, out, r20, addPos, { from: 0, to: 70 });
   });
+  check('one key exactly on the rest frame / on the end frame: the default before it survives', () => {
+    const r = R({ startFrame: 10, preset: 'heavy', seed: 4 });
+    assert.equal(r.restFrame, 9);
+    // Review repro: a lone rotation key of 45 at frame 9 read 45 at frame 5 after the bake (default 0 before).
+    const rot = numProp([kf(9, 45)], 0);
+    const outR = shakeNumberAdd(rot, r, (s) => s.rotation);
+    assert.equal(evaluateKeyframed(outR, 5), 0, 'frame 5 keeps the default');
+    assertAdditive(rot, outR, r, (s, b) => [b[0] + s.rotation, b[1] + s.rotation], { from: -10, to: 60 });
+    const pos = vecProp([kf(9, [100, 100])], [540, 960]);
+    const outP = shakePosition(pos, r);
+    assert.deepEqual(evaluateKeyframed(outP, 0), [540, 960], 'frame 0 keeps the default position');
+    assertAdditive(pos, outP, r, addPos, { from: -10, to: 60 });
+    const sep = vecProp([], [0, 0], { separated: true, keyframesX: [kf(9, 100)], keyframesY: [kf(r.endFrame, 300)] });
+    assertAdditive(sep, shakePosition(sep, r), r, addPos, { from: -10, to: 60 });
+    // A lone key on the end frame: the default holds through the window, the key's value from it on.
+    const atEnd = vecProp([kf(r.endFrame, [10, 20], { easing: 'easeOutBack' })], [540, 960]);
+    assertAdditive(atEnd, shakePosition(atEnd, r), r, addPos, { from: -10, to: 60 });
+  });
   check('separate dimensions: each axis keyed on its own list, exact outside', () => {
     const orig = vecProp([], [0, 0], { separated: true, keyframesX: [kf(0, 0), kf(60, 600, { easing: 'easeInOutCubic' }), kf(90, 300)], keyframesY: [kf(10, 500, { interpolation: 'hold' }), kf(70, 100)] });
     const out = shakePosition(orig, r20);
@@ -269,17 +294,104 @@ try {
       assert.ok(Math.abs(p[0] - (540 + s.dx)) < 1e-9 && Math.abs(p[1] - (960 + s.dy)) < 1e-9, `${t} moves with the picture`);
     }
   });
-  check('layer: a camera moves the opposite way (the picture kicks in `direction`) and punches its zoom', () => {
-    const cam = base('camera', { camera: { zoom: numProp([], 1500) } });
-    const r = R({ startFrame: 10, preset: 'heavy', direction: 180 });
-    const res = applyImpactShakeToLayer(cam, r);
-    assert.deepEqual(res.channels, ['transform.position', 'transform.rotation', 'camera.zoom']);
-    const s = impactShakeAt(r, 10);
-    const p = evaluateKeyframed(res.layer.transform.position, 10);
-    assert.ok(Math.abs(p[0] - (540 - s.dx)) < 1e-9 && p[0] > 540, 'the eye moves right so the picture kicks left');
-    assert.ok(Math.abs(evaluateKeyframed(res.layer.camera.zoom, 10) - 1500 * s.scale) < 1e-9 && s.scale > 1, 'zoom punch-in');
+  // ---- cameras: project comp-plane points through the real camera3d math ----
+  // camAt mirrors interpolation.ts:resolveActiveCamera (minus spatialTangents / expressions): the eye is
+  // position x / y + positionZ, a two-node camera aims at pointOfInterest (+ Z), a one-node camera along
+  // forwardVector(rotationX, rotationY, rotation); zoom drives the FOV.
+  const CW = 1080, CH = 1920;
+  const num = (p, f) => { const v = evaluateKeyframed(p, f); return typeof v === 'number' ? v : v[0]; };
+  function camAt(layer, f) {
+    const t = layer.transform;
+    const p = evaluateKeyframed(t.position, f);
+    const eye = [p[0], p[1], t.positionZ ? num(t.positionZ, f) : 0];
+    let target;
+    if (layer.camera.mode === 'two-node') {
+      const poi = evaluateKeyframed(layer.camera.pointOfInterest, f);
+      target = [poi[0], poi[1], num(layer.camera.pointOfInterestZ, f)];
+    } else {
+      const fwd = forwardVector(num(t.rotationX, f), num(t.rotationY, f), num(t.rotation, f));
+      target = [eye[0] + fwd[0], eye[1] + fwd[1], eye[2] + fwd[2]];
+    }
+    return cameraFromParams({ eye, target, zoom: num(layer.camera.zoom, f), compW: CW, compH: CH });
+  }
+  function project(cam, x, y) {
+    const c = transformPoint(cam.viewProjection, x, y, 0);
+    return [((c[0] / c[3] + 1) / 2) * CW, ((1 - c[1] / c[3]) / 2) * CH];
+  }
+  const PTS = [[540, 960], [100, 200], [960, 1750], [300, 1400]];
+  // On a camera facing the comp plane, every z = 0 point must land at C + (q0 - C) x punch + (dx, dy):
+  // the picture moves by exactly the offset in `direction` and the zoom punch scales about the frame centre.
+  function assertCameraKick(orig, r, label) {
+    const res = applyImpactShakeToLayer(orig, r);
+    for (let f = r.restFrame - 15; f <= r.endFrame + 15; f++) {
+      const c0 = camAt(orig, f), c1 = camAt(res.layer, f);
+      const s = impactShakeAt(r, f);
+      const centre = project(c0, c0.target[0], c0.target[1]);
+      for (const [x, y] of PTS) {
+        const q0 = project(c0, x, y), q1 = project(c1, x, y);
+        const ex = [centre[0] + (q0[0] - centre[0]) * s.scale + s.dx, centre[1] + (q0[1] - centre[1]) * s.scale + s.dy];
+        assert.ok(Math.abs(q1[0] - ex[0]) < 1e-6 && Math.abs(q1[1] - ex[1]) < 1e-6,
+          `${label} frame ${f} point (${x}, ${y}): ${q1.map((v) => v.toFixed(3))} != ${ex.map((v) => v.toFixed(3))}`);
+      }
+    }
+    const s = impactShakeAt(r, r.startFrame);
+    const q0 = project(camAt(orig, r.startFrame), 540, 960), q1 = project(camAt(res.layer, r.startFrame), 540, 960);
+    assert.ok(q1[0] - q0[0] < -0.3 * r.recoil, `${label}: the picture kicks right to left on the hit frame (${(q1[0] - q0[0]).toFixed(2)} px, dx ${s.dx.toFixed(2)})`);
+    return res;
+  }
+  const heavy180 = R({ startFrame: 10, preset: 'heavy', direction: 180, seed: 3 }, { fps: 30, compWidth: CW, compHeight: CH });
+  check('camera (two-node, the default): eye + point of interest pan, the picture kicks by the offset, zoom punch', () => {
+    const cam = deepFreeze(createCameraLayer('Camera', CW, CH, 300));
+    assert.equal(cam.camera.mode, 'two-node', 'the app creates two-node cameras');
+    const res = assertCameraKick(cam, heavy180, 'two-node');
+    assert.deepEqual(res.channels, ['transform.position', 'camera.pointOfInterest', 'camera.zoom']);
+    assert.ok(Math.abs(num(res.layer.camera.zoom, 10) - num(cam.camera.zoom, 10) * impactShakeAt(heavy180, 10).scale) < 1e-9, 'zoom punch-in');
+    assert.equal(res.layer.transform.rotation, cam.transform.rotation, 'no rotation keys on a camera');
     assert.equal(res.layer.transform.scale, cam.transform.scale, 'camera transform scale untouched');
+    assert.ok(res.notes.some((n) => /no roll/.test(n)), 'the skipped rotation rattle is reported in notes');
+    // The review's repro: without the POI pan, the point at the POI stayed at (540, 960) on the hit frame.
+    const q = project(camAt(res.layer, 10), 540, 960), s = impactShakeAt(heavy180, 10);
+    assert.ok(Math.abs(q[0] - (540 + s.dx)) < 1e-6 && Math.abs(q[1] - (960 + s.dy)) < 1e-6, `POI point lands at ${q}`);
   });
+  check('camera (two-node, dollying, no punch): the kick stays exactly the offset as the eye distance changes', () => {
+    const cam = createCameraLayer('Camera', CW, CH, 300);
+    cam.transform.positionZ = { ...cam.transform.positionZ, keyframes: [kf(0, -2600), kf(60, -1700, { easing: 'easeInOutCubic' })] };
+    cam.camera.zoom = { ...cam.camera.zoom, keyframes: [kf(0, 1500), kf(60, 1900)] };
+    const r = R({ startFrame: 10, preset: 'medium', scalePunch: 0, direction: 180, seed: 8 }, { fps: 30, compWidth: CW, compHeight: CH });
+    const res = assertCameraKick(deepFreeze(cam), r, 'dolly');
+    assert.deepEqual(res.channels, ['transform.position', 'camera.pointOfInterest']);
+    const down = R({ startFrame: 10, amplitude: 0, rotation: 0, scalePunch: 0, recoil: 40, direction: 90 }, { fps: 30, compWidth: CW, compHeight: CH });
+    const d = applyImpactShakeToLayer(cam, down);
+    const q0 = project(camAt(cam, 10), 540, 960), q1 = project(camAt(d.layer, 10), 540, 960);
+    assert.ok(Math.abs(q1[1] - q0[1] - 40) < 1e-6 && Math.abs(q1[0] - q0[0]) < 1e-6, 'direction 90 = the picture kicks down by the recoil');
+  });
+  check('camera (one-node): the eye pans, the aim follows, the picture kicks by the offset', () => {
+    const cam = createCameraLayer('Camera', CW, CH, 300);
+    cam.camera = { ...cam.camera, mode: 'one-node' };
+    const res = assertCameraKick(deepFreeze(cam), heavy180, 'one-node');
+    assert.deepEqual(res.channels, ['transform.position', 'camera.zoom'], 'no POI keys on a one-node camera');
+    assert.equal(res.layer.camera.pointOfInterest, cam.camera.pointOfInterest);
+  });
+  check('camera (two-node, angled): eye and point of interest move together (a pan, not an orbit)', () => {
+    const cam = createCameraLayer('Camera', CW, CH, 300);
+    cam.camera.pointOfInterest = { ...cam.camera.pointOfInterest, defaultValue: [760, 900] };
+    const r = R({ startFrame: 10, amplitude: 0, rotation: 0, scalePunch: 0, recoil: 50, direction: 180 }, { fps: 30, compWidth: CW, compHeight: CH });
+    const res = applyImpactShakeToLayer(cam, r);
+    const e0 = camAt(cam, 10), e1 = camAt(res.layer, 10);
+    const de = e1.eye.map((v, i) => v - e0.eye[i]), dt = e1.target.map((v, i) => v - e0.target[i]);
+    assert.ok(de.every((v, i) => Math.abs(v - dt[i]) < 1e-9) && de[0] > 40, `eye moved ${de}, aim ${dt}`);
+    const q0 = project(e0, 760, 900), q1 = project(e1, 760, 900);
+    assert.ok(q1[0] - q0[0] < -40, `the aimed-at point kicks left (${(q1[0] - q0[0]).toFixed(2)} px)`);
+  });
+  check('camera: rotation-only shake is skipped with a reason; a smooth spatial path gets a note', () => {
+    const cam = createCameraLayer('Camera', CW, CH, 300);
+    const rotOnly = applyImpactShakeToLayer(cam, R({ startFrame: 10, amplitude: 0, recoil: 0, scalePunch: 0, rotation: 2 }));
+    assert.ok(rotOnly.skipped && /no roll/.test(rotOnly.skipped) && rotOnly.channels.length === 0 && rotOnly.layer === cam);
+    const withPath = { ...cam, camera: { ...cam.camera, spatialTangents: [{ frame: 0, tangent: [100, 0, 0] }] } };
+    const res = applyImpactShakeToLayer(withPath, heavy180);
+    assert.ok(res.notes.some((n) => /spatial path/.test(n)), 'spatial-path caveat reported');
+  });
+
   check('layer: audio / adjustment / all-zero amounts are skipped with a reason', () => {
     const r = R({ startFrame: 10 });
     for (const t of ['audio', 'adjustment']) { const res = applyImpactShakeToLayer(base(t), r); assert.ok(res.skipped && res.channels.length === 0 && res.layer.type === t, t); }

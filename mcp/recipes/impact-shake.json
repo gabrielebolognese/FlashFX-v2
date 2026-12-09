@@ -2,7 +2,7 @@
   "id": "impact-shake",
   "name": "Impact shake (recoil kick + decaying rattle)",
   "category": "accent",
-  "description": "Shake an existing layer on a hit: the picture kicks in one direction on the hit frame, rattles on X / Y with a little rotation, and settles exactly back onto its own animation (an optional scale punch rides the kick). The shake is baked into ordinary keyframes on top of the keys the layer already has, so motion blur smears it; the recipe turns the layer's motion blur on. Shake the footage, a precomp, the null that parents the shot or the scene camera (the picture still kicks in `direction`). Pair with shockwave-hit and light-flash on the same frame for a full impact.",
+  "description": "Shake an existing layer on a hit: the picture kicks in one direction on the hit frame, rattles on X / Y with a little rotation, and settles exactly back onto its own animation (an optional scale punch rides the kick). The shake is baked into ordinary keyframes on top of the keys the layer already has, so motion blur smears it; the recipe turns the layer's motion blur on. Shake the footage, a precomp, the null that parents the shot or the scene camera (it pans eye + point of interest so the 3D layers kick in `direction`; a camera gets no rotation rattle, it has no roll). Pair with shockwave-hit and light-flash on the same frame for a full impact.",
   "source": [
     "Impact track brief (Dec 2026): one impact per shot, a recoil kick right to left on the first frames that decays into a short rattle (B92)",
     "r04 S1 smash zoom on a beat: the hit lands in 2-3 f60 with motion blur, the energy eases out (TASTE.md 9)"
@@ -11,7 +11,7 @@
     "TASTE.md 9 Camera (2D null)", "TASTE.md 3 Timing (fast in, slow out)"
   ],
   "params": {
-    "layerId": { "type": "layerId", "description": "The layer to shake: footage, a precomp, a parent null of the shot, or a camera." },
+    "layerId": { "type": "layerId", "description": "The layer to shake: footage, a precomp, a parent null of the shot, or a camera (moves the 3D layers only; no roll)." },
     "preset": { "type": "enum", "enum": ["light", "medium", "heavy"], "default": "medium", "description": "light = a tap (0.4 s), medium = a shot or a hit (0.6 s), heavy = a blast with a punch-in (0.9 s)." },
     "strength": { "type": "number", "default": 1, "min": 0, "max": 3, "description": "Multiplier on the kick, the rattle, the rotation and the punch." },
     "direction": { "type": "number", "default": 180, "description": "Degrees the picture kicks: 0 right, 90 down, 180 left (a weapon aimed screen-right), 270 up." },

@@ -428,7 +428,8 @@ Never leave real motion on linear (the default for `addKeyframe`), except progre
   top of the layer's own animation, so motion blur smears it (turn `motionBlur` on). `startFrame` = the hit frame
   (rest the frame before, back on the original curve at `startFrame + durationFrames`); `direction` = degrees the
   picture kicks (180 = right to left, the default). Presets light / medium / heavy (0.4 / 0.6 / 0.9 s). Shake the
-  footage, a precomp, the parent null of a shot or the camera; not a layer on a motion path (shake its parent).
+  footage, a precomp, the parent null of a shot or the camera (it pans eye + point of interest, so the 3D layers kick
+  by the offset; no rotation rattle on a camera, it has no roll); not a layer on a motion path (shake its parent).
   Recipe `impact-shake`. Details: `docs/IMPACT-TOOLKIT.md`.
 - **Effects on text and shapes (B57).** `agent.applyLayerEffects { layerId, effects: [{ effect, params? }], mode? }`
   puts an effect stack on any visual layer. A text / shape layer is first nested in a precomp

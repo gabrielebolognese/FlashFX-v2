@@ -11,6 +11,7 @@ const CHANNEL_LABEL: Record<string, string> = {
   'transform.position': 'position',
   'transform.rotation': 'rotation',
   'transform.scale': 'scale',
+  'camera.pointOfInterest': 'point of interest',
   'camera.zoom': 'zoom',
 };
 
@@ -19,7 +20,7 @@ function summarize(res: ImpactShakeResult | null): string {
   if (res.layers.length === 0) return res.skipped[0]?.reason ? `Skipped: ${res.skipped[0].reason}.` : 'Nothing to shake.';
   const channels = Array.from(new Set(res.layers.flatMap((l) => l.channels))).map((c) => CHANNEL_LABEL[c] ?? c);
   const who = res.layers.length > 1 ? `${res.layers.length} layers` : '1 layer';
-  return `Keyed ${channels.join(', ')} on ${who}, frames ${res.restFrame}-${res.endFrame}.${res.notes.length ? ` ${res.notes[0]}.` : ''}`;
+  return `Keyed ${channels.join(', ')} on ${who}, frames ${res.restFrame}-${res.endFrame}.${res.notes.map((n) => ` ${n}.`).join('')}`;
 }
 
 export function ImpactShakeSection({ layerIds }: { layerIds: string[] }) {
