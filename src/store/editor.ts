@@ -2829,7 +2829,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   },
 
   addScene3DLayer: (options) => {
-    // B94: a real 3D scene layer. Resolves + persists now; B95 draws it.
+    // B94: a real 3D scene layer (B95's mesh pass draws it).
     const { composition, selection } = get();
     const oldComp = composition;
     const oldSel = selection;
@@ -8108,9 +8108,9 @@ function deepGet(obj: unknown, path: string): unknown {
 // corrupt it into an index-keyed object (breaks `effects.0.params.1` paths).
 // Layers with an editable effect stack: image layers, adjustment layers (whose stack applies to
 // everything below them - B11b-gpu) and precomp layers (B57: the stack runs on the precomp texture,
-// which is how text / shape layers get effects).
-function hasEffectStack(l: Layer): l is ImageLayer | AdjustmentLayer | PrecompLayer | VideoLayer {
-  return l.type === 'image' || l.type === 'adjustment' || l.type === 'precomp' || l.type === 'video';
+// which is how text / shape layers get effects), video (B91) and 3D scenes (B95: on the rendered frame).
+function hasEffectStack(l: Layer): l is ImageLayer | AdjustmentLayer | PrecompLayer | VideoLayer | Scene3DLayer {
+  return l.type === 'image' || l.type === 'adjustment' || l.type === 'precomp' || l.type === 'video' || l.type === 'scene3d';
 }
 
 function cloneWith(container: unknown, key: string, value: unknown): unknown {

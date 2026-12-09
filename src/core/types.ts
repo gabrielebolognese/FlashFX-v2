@@ -1639,8 +1639,8 @@ export interface AdjustmentLayer {
  * Scene3D layer (B94, Impact track): a REAL 3D scene (meshes in a parent hierarchy, lights, an orbit camera,
  * its own scene clock) rendered into a comp-sized frame that the layer places like an image (its ordinary
  * transform, opacity, masks, blend mode). The scene is authored y-up in scene units; see core/scene3d/types.ts
- * for the coordinate + time conventions. B95 draws it (depth-buffered mesh pass); until then it resolves,
- * persists and is editable but draws nothing.
+ * for the coordinate + time conventions. B95 draws it (engine/scene3dRenderer.ts: a depth-buffered 4x MSAA mesh
+ * pass into a comp-sized premultiplied texture, composited through the image bucket like a precomp).
  */
 export interface Scene3DLayer {
   id: string;
@@ -1656,6 +1656,9 @@ export interface Scene3DLayer {
   outPoint: number;
   /** Effect stack on the rendered frame (B95 composites through the image bucket). */
   effects?: LayerEffect[];
+  /** B95: basic filters (brightness / contrast / saturation / exposure / gamma) on the rendered frame, partial
+   *  like a video's (absent = identity); keyframable via `filters.*` (animProps). */
+  filters?: Partial<ImageFilters>;
   effectsEnabled?: boolean;
   motionBlur?: boolean;
   motionBlurShutter?: number;
@@ -2366,7 +2369,7 @@ export interface ResolvedLayer {
   // apply-below composite (B11b-gpu) consumes this; the layer itself draws nothing.
   adjustment?: ResolvedAdjustment;
   // Scene3D (B94): the scene evaluated for this frame (scene clock, camera, lights, world matrices, draw
-  // list). B95's mesh pass renders it into a comp-sized texture; until then the renderer skips the layer.
+  // list, the layer's effect stack + filters). B95's mesh pass renders it into a comp-sized texture.
   scene3d?: import('./scene3d/types').ResolvedScene3D;
   // B38: a shape layer's glass material for this frame (the renderer turns it into an adjustment pass
   // clipped to the outline, core/effects/glass.ts). Absent = no glass.

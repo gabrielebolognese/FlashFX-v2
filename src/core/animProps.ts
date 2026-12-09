@@ -29,9 +29,10 @@ interface AnimPropDef {
   layerTypes: readonly string[];
 }
 
-// B91: the layer types that carry basic filters (brightness / contrast / saturation / exposure / gamma).
-const FILTER_LAYERS = ['image', 'video', 'adjustment'] as const;
-const FX_LAYERS = ['shape', 'text', 'image', 'video', 'adjustment', 'particle', 'animationItem', 'generativePattern', 'lottieIcon', 'fieldSampled', 'precomp'] as const;
+// B91: the layer types that carry basic filters (brightness / contrast / saturation / exposure / gamma);
+// B95 adds the 3D scene (its rendered frame takes filters, the effect stack, Glow / Blur / shadow).
+const FILTER_LAYERS = ['image', 'video', 'adjustment', 'scene3d'] as const;
+const FX_LAYERS = ['shape', 'text', 'image', 'video', 'adjustment', 'particle', 'animationItem', 'generativePattern', 'lottieIcon', 'fieldSampled', 'precomp', 'scene3d'] as const;
 
 export const ANIM_PROP_DEFS: readonly AnimPropDef[] = [
   { key: 'fillColor', kind: 'color', name: 'Fill Color', aliases: ['shape.fillColor', 'fillColor'], layerTypes: ['shape'] },

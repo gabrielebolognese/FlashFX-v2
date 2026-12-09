@@ -441,7 +441,7 @@ Never leave real motion on linear (the default for `addKeyframe`), except progre
   keyframe `"video.volume"`); `editor.setMasterLimiter { patch: { ceilingDb } }` (on by default at -1 dBFS, preview and
   export). Video audio now follows the picture (trim + speed, reverse, Time Remap; frozen = silent). Recipe
   `impact-sound` = reverse swell into the hit + boom + crack + whoosh. Details: `docs/IMPACT-TOOLKIT.md`.
-- **3D scene layer (B94, not drawn until B95).** `editor.addScene3DLayer { options?: { preset } }` adds a REAL 3D
+- **3D scene layer (B94 + B95).** `editor.addScene3DLayer { options?: { preset } }` adds a REAL 3D
   scene (y-up scene units, an orbit camera, its own scene clock); `editor.addScene3DNode { layerId, spec: { mesh: {
   kind: box | sphere | cylinder | cone | capsule | plane | extrude, ...params }, position, rotation, scale, material: {
   baseColor, pattern, shading, emissiveIntensity, opacity }, parentId } }`, `editor.updateScene3DNode` /
@@ -449,8 +449,10 @@ Never leave real motion on linear (the default for `addKeyframe`), except progre
   `editor.setScene3DCamera { patch: { target, distance, azimuth, elevation, roll, fov } }`, `editor.setScene3DSpeed {
   segments: [{ frame, speed }] }` (slow motion / freeze for everything inside the scene, not the camera). Keys:
   `scene3d.nodes.<id>.transform.rotationY` etc. and `scene3d.lights.<id>.intensity` in SCENE frames,
-  `scene3d.camera.<channel>` and `scene3d.time` in comp frames. It resolves, saves and round-trips but renders
-  nothing yet (the GPU mesh pass is B95). Details: `docs/IMPACT-TOOLKIT.md`.
+  `scene3d.camera.<channel>` and `scene3d.time` in comp frames. B95 draws it (depth-tested, 4x anti-aliased, a
+  transparent frame placed like footage): `editor.setBlendMode`, `agent.applyLayerEffects` (direct), filters, masks,
+  track mattes, Glow and layer motion blur all work on it; check it with `render_frame`. Recipe `scene3d-turntable`
+  (hero object, footage-style key + rim, eased camera orbit). Details: `docs/IMPACT-TOOLKIT.md`.
 - **Effects on text and shapes (B57).** `agent.applyLayerEffects { layerId, effects: [{ effect, params? }], mode? }`
   puts an effect stack on any visual layer. A text / shape layer is first nested in a precomp
   (it stays editable inside: `editor.enterPrecomp { compositionId }`), and the stack runs on the precomp

@@ -952,8 +952,9 @@ function precompEffectsField(layer: PrecompLayer, frame: number): { effects?: Re
 }
 
 // B91: a video layer's effect stack (B50 keyed params) + basic filters (B91 keyed overrides) at this frame.
-// Empty ({}) when it has neither, so footage without effects resolves exactly as before.
-function videoEffectsField(layer: VideoLayer, frame: number): { effects?: ResolvedEffect[]; filters?: ImageFilters } {
+// Empty ({}) when it has neither, so footage without effects resolves exactly as before. B95: a scene3d layer's
+// rendered frame takes the same stack + filters.
+function videoEffectsField(layer: Pick<VideoLayer, 'effects' | 'effectsEnabled' | 'animProps' | 'filters'>, frame: number): { effects?: ResolvedEffect[]; filters?: ImageFilters } {
   const effects = resolveEffectStack(layer.effects, layer.effectsEnabled !== false, effectParamEvaluator(layer.animProps, frame));
   const filters = resolveAnimFilters(resolveAdjustmentFilters(layer.filters), layer.animProps, frame);
   return { ...(effects.length ? { effects } : {}), ...(isIdentityFilters(filters) ? {} : { filters }) };
@@ -2046,9 +2047,9 @@ export function resolveFrame(composition: Composition, frame: number, ctx?: Reso
         // Scene3D (B94): evaluate the scene for this frame (scene clock from the layer's in-point or its time
         // curve, node world matrices, lights, the orbit camera with a tight near / far, the draw list over
         // cached meshes). Node / light keys read through evaluateNumber at the SCENE frame, the camera at the
-        // comp frame. B95 renders it into a comp-sized texture composited like an image; until then the
-        // renderer skips the layer (byte-identical frames).
-        const scene3d = evaluateScene3D({
+        // comp frame. B95's mesh pass renders it into a comp-sized texture composited like an image, with the
+        // layer's own effect stack + basic filters (resolved here like a video's).
+        const scene3dEval = evaluateScene3D({
           scene: layer.scene3d,
           frame,
           inPoint: layer.inPoint,
@@ -2057,6 +2058,7 @@ export function resolveFrame(composition: Composition, frame: number, ctx?: Reso
           height: settings.height,
           evalNumber: (p, f) => evaluateNumber(p, f),
         });
+        const scene3d = { ...scene3dEval, ...videoEffectsField(layer, frame) };
         resolvedLayers.push({
           id: layer.id,
           visible: true,

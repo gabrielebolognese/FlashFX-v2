@@ -1,0 +1,52 @@
+{
+  "id": "scene3d-turntable",
+  "name": "3D hero turntable (real 3D scene)",
+  "category": "3d",
+  "description": "A real 3D scene layer (B94 / B95): one hero object standing on a dark ground, lit like footage (cool ambient, a warm key from the upper right, a cool rim that outlines the silhouette), with the orbit camera travelling around it on an eased move. The scene is depth-buffered and anti-aliased, and composites like any layer, so masks, track mattes, blend modes, Glow and the film finish apply to it. Swap the hero for your own nodes afterwards (editor.updateScene3DNode / addScene3DNode on returns.layerId), key the camera further with editor.setKeyframes on scene3d.camera.*, or slow the whole scene with editor.setScene3DSpeed (the camera keeps moving through a freeze).",
+  "source": [
+    "Impact track brief (Dec 2026): a 3D world with a low-poly twin of the shooter, lit to sit with the footage (warm key, cool rim), the camera moving through it",
+    "r10 S10 3D swarm: objects at real depth revealed by an eased orbit / dolly of the camera around them (here a true 3D scene instead of 2.5D cards)",
+    "B95 Scene3D GPU render: depth + 4x MSAA mesh pass, lambert key / rim / ambient / point lights, premultiplied composite"
+  ],
+  "taste": ["TASTE.md 9 Camera (eased moves, no linear starts)"],
+  "params": {
+    "shape": { "type": "enum", "enum": ["box", "sphere", "cylinder", "capsule", "cone"], "default": "box", "description": "Hero mesh (low-poly, flat-shaded facets; default sizes about 1 scene unit)." },
+    "color": { "type": "color", "default": "#d9a521", "description": "Hero base colour." },
+    "pattern": { "type": "enum", "enum": ["none", "check", "stripe", "plaid"], "default": "none", "description": "Procedural surface pattern on the hero (in its own space, so it turns with it)." },
+    "patternColor": { "type": "color", "default": "#1c1f26", "description": "Pattern colour over the base colour." },
+    "from": { "type": "number", "default": 20, "description": "Camera azimuth at the start, degrees around the vertical (0 = camera in front on +Z, 90 = on the right)." },
+    "orbit": { "type": "number", "default": 70, "description": "Degrees the camera travels around the hero over the span (negative = the other way, 360 = a full turn)." },
+    "elevation": { "type": "number", "default": 14, "description": "Camera height, degrees above the horizon (looking down)." },
+    "distance": { "type": "number", "default": 5.5, "min": 1, "description": "Camera distance from the hero, scene units." },
+    "rim": { "type": "number", "default": 1.1, "min": 0, "description": "Rim light intensity (0 = no silhouette outline)." },
+    "name": { "type": "string", "default": "3D Scene", "description": "Layer name." }
+  },
+  "length30": 90,
+  "lets": {
+    "lift": "shape == 'capsule' ? 0.7 : 0.5",
+    "pat": "pattern == 'none' ? null : obj('kind', pattern, 'color', patternColor, 'scale', 0.25)"
+  },
+  "steps": [
+    { "id": "scene", "action": "editor.addScene3DLayer", "args": { "options": { "preset": "empty", "name": "{{name}}" } }, "layer": true },
+    { "let": { "L": "@scene.result" } },
+    {
+      "action": "editor.addScene3DNode",
+      "args": { "layerId": "{{L}}", "spec": { "id": "ground", "name": "Ground", "mesh": { "kind": "plane", "width": 14, "depth": 14 }, "material": { "baseColor": "#15171c" } } }
+    },
+    {
+      "action": "editor.addScene3DNode",
+      "args": { "layerId": "{{L}}", "spec": { "id": "hero", "name": "Hero", "mesh": { "kind": "{{shape}}" }, "position": [0, "{{lift}}", 0], "rotation": [0, 30, 0], "material": "{{obj('baseColor', color, 'pattern', pat)}}" } }
+    },
+    { "action": "editor.updateScene3DLight", "args": { "layerId": "{{L}}", "lightId": "rim", "patch": { "intensity": "{{rim}}", "power": 1.6 } } },
+    { "action": "editor.setScene3DCamera", "args": { "layerId": "{{L}}", "patch": { "target": [0, "{{lift}}", 0], "elevation": "{{elevation}}", "distance": "{{distance}}", "fov": 32 } } },
+    {
+      "action": "editor.setKeyframes",
+      "args": { "layerId": "{{L}}", "propertyPath": "scene3d.camera.azimuth", "keyframes": [
+        { "frame": "{{start}}", "value": "{{from}}", "ease": [0.42, 0.09, 0.58, 1] },
+        { "frame": "{{max(start + 1, end)}}", "value": "{{from + orbit}}" }
+      ] }
+    }
+  ],
+  "returns": { "layerId": "{{L}}", "heroNodeId": "hero", "endFrame": "{{end}}" },
+  "example": { "params": { "shape": "box", "pattern": "plaid", "color": "#8c1d1d" }, "startFrame": 0 }
+}

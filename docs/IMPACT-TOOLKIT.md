@@ -329,10 +329,9 @@ around the hit).
 
 **What.** A layer that holds a real 3D scene: meshes in a parent hierarchy, materials, lights, an orbit camera and
 its own scene clock. The scene renders into a comp-sized frame that the layer places like an image (its ordinary
-transform, opacity, blend mode). **B94 is the foundation: the scene resolves every frame, saves, loads,
-round-trips through `.ffx`, animates and is fully agent-drivable, but it is NOT DRAWN yet.** The depth-buffered
-GPU mesh pass is B95; until then the renderer skips the layer (the rest of the frame is byte-identical with or
-without it, checked through the real app and `render_frame`).
+transform, opacity, blend mode). B94 is the foundation (the scene resolves every frame, saves, loads,
+round-trips through `.ffx`, animates and is fully agent-drivable); **B95 draws it** (see "Scene3D GPU render"
+below).
 - **Coordinates.** Y-UP, right-handed, free scene units (think metres: the default cube is 1.2): +X right, +Y up,
   +Z toward the default camera. This is the opposite of the comp's 2D space (y-down pixels); the two never mix:
   the scene projects through its own camera (WebGPU NDC is y-up too, so world up lands at the top of the frame).
@@ -358,12 +357,12 @@ without it, checked through the real app and `render_frame`).
   edges seen from the camera light up: the silhouette outline; `power` = tightness); `point` (a bulb at `position`,
   optionally attached to a node such as a muzzle, fading to 0 at `range`). Intensities keyframable. Default scene:
   ambient 0.35 cool, a warm key from the upper right front (azimuth 40, elevation 50), a cool rim from behind
-  (azimuth 200, elevation 20). The shading model is defined in `src/core/scene3d/shading.ts` (the CPU reference B95
-  matches): `albedo x mix(1, ambient + key max(0, n.l) + rim (1 - n.v)^power + point falloff, shading) + emissive`.
+  (azimuth 200, elevation 20). The shading model is defined in `src/core/scene3d/shading.ts` (the CPU reference the
+  B95 shader matches): `albedo x mix(1, ambient + key max(0, n.l) + rim (1 - n.v)^power + point falloff, shading) + emissive`.
 - **Orbit camera** (keys at COMP frames): target x / y / z, distance, azimuth (0 = camera on +Z looking toward
   -Z, 90 = on +X), elevation (up, looking down), roll (positive turns the picture clockwise), fov (vertical,
   1..170 degrees). Default: target (0, 0.6, 0), distance 6, azimuth 25, elevation 15, fov 35. The near / far
-  planes are fitted tightly around the visible meshes every frame (depth precision for B95's depth buffer).
+  planes are fitted tightly around the visible meshes every frame (depth precision for the depth buffer).
 - **Scene time.** Everything inside the scene (nodes, lights, materials) runs on the scene clock: by default the
   seconds since the layer's in-point (the animation moves with the clip, like a precomp), so node / light keys
   are SCENE frames (frames since the clip start at 1x). A speed ramp or freeze remaps that clock for the whole
@@ -403,10 +402,8 @@ Properties tab places the frame in the comp. A teal clip on its own track type.
   `agent.getLayer` returns the whole scene JSON.
 
 **Limits.**
-- Not drawn until B95 (`render_frame`, the preview and `export_mp4` show nothing for the layer; everything else in
-  the frame is unchanged). Its masks / effects / blend modes apply once B95 composites it.
 - One orbit camera per scene; no free-fly camera, no camera parenting to a node yet.
-- Lights are evaluated in world space; no shadows (B95 scope: lambert key + fill + rim + ambient + point).
+- Lights are evaluated in world space; no shadows (lambert key + fill + rim + ambient + point, see B95 below).
 - Planes are single-sided; extrude walls are flat-shaded (no bevel / chamfer: B96's 3D text adds that).
 - Kit generators (humanoid + pose rig, rifle, casings, extruded text, debris, muzzle flash) are B96.
 - At most 512 nodes and 8 lights per scene.
@@ -425,3 +422,56 @@ unchanged, idempotent, identical resolved frames); the sanitizer on corrupt inpu
 the comp-frame keys). In the real app over the MCP (local): every action through the agent whitelist, id-form
 keyframe paths, a frame with the scene layer byte-identical to the frame without it, and `export_project` ->
 `import_project` returning the identical scene.
+
+## Scene3D GPU render (B95)
+
+**What.** The 3D scene layer now DRAWS: every frame its resolved scene (camera, lights, the draw list over cached
+meshes) is rendered into its own transparent, comp-sized frame by a real depth-buffered mesh pass, and that frame
+composites like footage. Nothing scene-specific happens after that, so everything a video or image layer gets
+works on a 3D scene too: the layer transform / opacity / 2.5D switch / corner pin, masks, track mattes (as the
+matted layer or as the matte), blend modes (Add / Screen / Multiply render, B90), Glow / Blur / drop shadow, layer
+motion blur, the effect stack (shockwave, halation, grade...) and the basic filters (exposure, contrast...,
+keyframable like on footage). `render_frame`, the preview and `export_mp4` draw it identically (one renderer).
+- **Look.** Depth-tested (no sorting artefacts between meshes), 4x anti-aliased edges, back faces culled (planes are
+  single-sided, a mirrored node still shows its outside), flat low-poly facets or smooth normals, the procedural
+  patterns, emissive materials, transparent meshes blended back to front over the opaque ones. Lighting is the
+  model in `src/core/scene3d/shading.ts`: ambient + directional key / fill `max(0, n.l)` + rim + point lights with a
+  smooth falloff, `albedo x mix(1, light, shading) + emissive`, clamped. The frame is premultiplied, so edges
+  composite cleanly over any background (no dark fringe).
+- **Grading CG to match footage.** Put the same grade / grain / halation on an adjustment layer above both, or on
+  the scene layer itself: Inspector > Filters (or `agent.applyLayerEffects`, which goes direct on a scene).
+
+**Where.** Nothing new to switch on: add a 3D scene (Canvas toolbar > 3D Scene) and it draws. Its Inspector now
+also shows the Filters, Effects and Masks tabs and the Blend dropdown (Properties).
+
+**Agent.** No new action: the B94 scene actions build it, `render_frame` shows it. On a scene layer
+`editor.setBlendMode`, `agent.applyLayerEffects` (direct, no precomp wrap), `editor.setLayerEffectParam`,
+`editor.updateLayerProperty { path: "filters.exposure" }`, `editor.setKeyframes { propertyPath: "filters.exposure" }`,
+masks and `editor.setTrackMatte` all work. Recipe **`scene3d-turntable`**: one hero object (box / sphere / cylinder
+/ capsule / cone, optional check / stripe / plaid pattern) on a dark ground, footage-style warm key + cool rim,
+the orbit camera travelling `orbit` degrees on an eased move; returns `layerId` (keep editing the scene with the
+B94 actions).
+
+**Limits.**
+- No shadows (lights do not occlude each other), no reflections, no textures (procedural patterns only).
+- Motion blur follows the LAYER's transform; motion inside the scene (a spinning node, the orbiting camera) is not
+  motion-blurred yet.
+- At most 1024 draw items per scene (the editor caps nodes at 512) and 8 lights.
+- The frame renders at the comp size: scaling the layer up past 1 magnifies it like footage (re-render bigger by
+  moving the camera closer instead).
+- One mesh pass per scene layer per frame (about 11 ms for 400 items at 320 x 180 on the dev machine, readback
+  included); a scene inside a precomp renders inside that precomp.
+
+**Proof.** `src/engine/scene3dRenderer.ts` (the pass), `src/core/scene3d/gpuPack.ts` (uniform layout),
+`src/core/scene3d/raycast.ts` (a CPU raster twin: pixel rays through the camera, culling, depth, transparency order,
+shading.ts). `npm run verify:scene3d-render` (17 checks: the WGSL structs lay out exactly where the packer writes,
+light / item packing and pattern defaults, the twin's culling / depth / transparency / clipping rules). `npm run
+gpu:scene3d` (36 checks, local headless WebGPU): the mesh pass == the twin on every interior pixel of a default
+scene, a pattern / smooth / mirrored / emissive / point + rim light scene and a transparent scene (worst 2.25/255,
+99th percentile at most 0.65/255), depth order, the key-lit side brighter, premultiplied edges (an unlit white box
+over white stays 255), a keyed camera orbit lands a marker within 0.1 px of the matrix projection, a second
+renderer on its own device (the exporter's setup) and scrambled re-renders byte-identical, frames WITHOUT a scene
+byte-identical to the pinned pre-batch renderer (fast path, precomp + Add blend, glow + track matte + motion blur,
+comp background), and through the image bucket: transform, opacity, mask, track matte, Add blend == the B90 twin,
+exposure filter, split tone == its twin, glow, layer motion blur, a scene inside a precomp, an empty scene drawing
+nothing; the real Inspector tabs on a scene layer.

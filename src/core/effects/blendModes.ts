@@ -126,7 +126,7 @@ export function layerBlendKey(mode: BlendMode | undefined | null): LayerBlendKey
  * pipelines; particle, field-sampled, lottie, generative pattern and precomp layers composite as images).
  * Audio / camera / group / cloner (copies use the SOURCE layer's mode) / adjustment layers have none.
  */
-export const BLENDABLE_LAYER_TYPES: readonly string[] = ['shape', 'text', 'video', 'image', 'particle', 'precomp', 'generativePattern', 'lottieIcon', 'fieldSampled'];
+export const BLENDABLE_LAYER_TYPES: readonly string[] = ['shape', 'text', 'video', 'image', 'particle', 'precomp', 'generativePattern', 'lottieIcon', 'fieldSampled', 'scene3d'];
 
 /** Whether a content layer in this mode actually composites differently from Normal today. */
 export function isLayerBlendRendered(mode: BlendMode): boolean {

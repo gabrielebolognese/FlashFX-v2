@@ -99,7 +99,7 @@ export function Scene3DInspector({ layer }: { layer: Scene3DLayer }) {
     <div className="text-slate-300">
       <div className="border-b border-[#13182370] px-3 py-3">
         <p className="text-[9.5px] text-slate-500 leading-tight">
-          A real 3D scene (y-up, scene units). It is not drawn on the canvas yet: the 3D renderer is in progress. Its nodes, lights, camera and timing already save, animate and can be driven by the agent.
+          A real 3D scene (y-up, scene units), rendered with depth and anti-aliasing into a transparent frame. The layer's own Properties, Filters, Effects and Masks apply to that frame like footage.
         </p>
         {error && <p className="mt-1.5 text-[9.5px] text-rose-400 leading-tight">{error}</p>}
       </div>

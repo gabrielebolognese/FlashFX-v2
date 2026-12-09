@@ -43,6 +43,7 @@
     "verify:limiter": "node scripts/verify-limiter.mjs",
     "verify:video-audio": "node scripts/verify-video-audio.mjs",
     "verify:scene3d-core": "node scripts/verify-scene3d-core.mjs",
+    "verify:scene3d-render": "node scripts/verify-scene3d-render.mjs",
     "verify:glow-params": "node scripts/verify-glow-params.mjs",
     "verify:stylize-presets": "node scripts/verify-stylize-presets.mjs",
     "verify:glitch-presets": "node scripts/verify-glitch-presets.mjs",
@@ -224,7 +225,8 @@
     "verify:strokeoutline": "node scripts/verify-strokeoutline.mjs",
     "preinstall": "echo ignore-scripts=true > .npmrc || true",
     "verify:authoring-ergonomics": "node scripts/verify-authoring-ergonomics.mjs",
-    "gpu:authoring-ergonomics": "node scripts/gpu-authoring-ergonomics.mjs"
+    "gpu:authoring-ergonomics": "node scripts/gpu-authoring-ergonomics.mjs",
+    "gpu:scene3d": "node scripts/gpu-scene3d.mjs"
   },
   "dependencies": {
     "@dimforge/rapier2d-compat": "^0.19.3",

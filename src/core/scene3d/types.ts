@@ -5,7 +5,8 @@
 // in free "scene units" (think metres: the default cube is 1.2 units). That is the opposite of the comp's 2D
 // space, which is Y-DOWN in pixels. The two never mix: the scene projects through its own camera into a
 // comp-sized frame, and only that frame is placed in the comp (the layer's ordinary transform positions it
-// like an image; B95 draws it). WebGPU's NDC is y-up too, so the projection needs no flip.
+// like an image; B95's mesh pass draws it, engine/scene3dRenderer.ts). WebGPU's NDC is y-up too, so the
+// projection needs no flip.
 //
 // Time: node, light and material channels animate on SCENE time, the layer's own clock: by default the
 // seconds since the layer's in-point (so the animation moves with the clip, like a precomp). The optional
@@ -14,7 +15,7 @@
 // x comp fps; equal to frames since the in-point at 1x). The camera is the viewer, not part of the scene: its
 // keys are COMP frames and ignore the time curve (a camera can keep orbiting through a freeze, bullet-time).
 
-import type { AnimatableProperty } from '../types';
+import type { AnimatableProperty, ImageFilters, ResolvedEffect } from '../types';
 import type { Mat4, Vec2, Vec3 } from '../mat4';
 
 export type Scene3DPrimitiveKind = 'box' | 'sphere' | 'cylinder' | 'cone' | 'capsule' | 'plane' | 'extrude';
@@ -156,7 +157,7 @@ export interface Scene3D {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Resolved (per frame): the payload `resolveFrame` hands the renderer (B95 draws it).
+// Resolved (per frame): the payload `resolveFrame` hands the renderer (B95's mesh pass draws it).
 // ---------------------------------------------------------------------------------------------
 
 /** A built mesh (cached by its source + shading; the same object every frame). Triangles are wound
@@ -245,4 +246,8 @@ export interface ResolvedScene3D {
   items: Scene3DDrawItem[];
   /** Every node's world matrix (hidden and group nodes included), for attachments. */
   worlds: Record<string, Mat4>;
+  /** B95: the layer's effect stack on the rendered frame (B50 keyed params at this frame); absent when none. */
+  effects?: ResolvedEffect[];
+  /** B95: the layer's basic filters (keyed overrides applied); absent when identity. */
+  filters?: ImageFilters;
 }

@@ -854,6 +854,8 @@ function validateLayer(raw: unknown): Layer | null {
       return {
         ...baseFields,
         type: 'scene3d',
+        // B95: the rendered frame's basic filters (its effect stack rides in baseFields.effects).
+        ...(isObject(r.filters) ? { filters: resolveAdjustmentFilters(r.filters) } : {}),
         scene3d: sanitizeScene3D(r.scene3d),
       } as unknown as Layer;
     }

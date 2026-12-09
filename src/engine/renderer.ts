@@ -44,6 +44,7 @@ import { frameScheduler } from './video/frameScheduler';
 import type { VideoFrameLookup } from './video/exportFrames';
 import { videoDecoderPool } from './video/videoDecoderPool';
 import { FLOW_WARP_SHADER, FLOW_UNIFORM_SIZE } from './video/opticalFlow';
+import { Scene3DRenderer } from './scene3dRenderer';
 import { shapeSdfParams, SDF_STAR } from '../core/shapeSdf';
 
 const BG_MAX_LAYERS = 10;
@@ -2511,6 +2512,16 @@ const IMAGE_REFINE_FLOAT = 277;
 // B57: srcPremultiplied at 280 (precomp textures hold premultiplied colour; the struct ends at 1136 bytes).
 const IMAGE_SRCPREMUL_FLOAT = 280;
 
+/** B95: every scene3d layer id drawn by a frame, nested precomp frames included (their scenes render into the
+ *  same per-layer pool during this top-level frame). */
+function collectScene3DIds(frame: RenderFrame, out: Set<string> = new Set(), depth = 0): Set<string> {
+  for (const l of frame.layers) {
+    if (l.layerType === 'scene3d') out.add(l.id);
+    else if (l.layerType === 'precomp' && l.precomp?.renderFrame && depth < MAX_PRECOMP_DEPTH) collectScene3DIds(l.precomp.renderFrame, out, depth + 1);
+  }
+  return out;
+}
+
 function writeRefineEdge(data: Float32Array, layer: ResolvedLayer): void {
   if (!layer.refineEdge) return;
   const [radius, contrast, decontaminate] = packRefineEdge(layer.refineEdge);
@@ -4012,6 +4023,10 @@ export class WebGPURenderer {
   // Per-precomp offscreen render targets (nested composition → texture), pooled by
   // precomp layer id and reused across frames; reallocated on a size change.
   private precompTexPool = new Map<string, { tex: GPUTexture; view: GPUTextureView; w: number; h: number }>();
+  // Scene3D (B95): the isolated depth-buffered mesh pass (engine/scene3dRenderer.ts). Each scene3d layer renders
+  // into its own pooled premultiplied texture (own encoder + submit, own buffers, per-device pipelines), then
+  // composites through the image bucket like a precomp.
+  private scene3d = new Scene3DRenderer();
 
   // --- Optical-flow retiming (B6b) - OPT-IN (video.retimeInterp==='flow'), OFF by default. Every GPU
   // call is guarded; on ANY failure the pipeline is disabled and the layer falls back to the crisp
@@ -4449,6 +4464,20 @@ export class WebGPURenderer {
       if (precompViews.size > 0) this.uploadBackgroundUniforms(gpu, frame.background);
     }
 
+    // Scene3D pre-pass (B95): render each scene3d layer's resolved scene (camera, lights, draw list) into its
+    // pooled texture with the isolated mesh pass (own encoder + submit + buffers, so nothing the main pass
+    // uses is touched). The layer then composites through the image bucket like a precomp (premultiplied).
+    // A scene with nothing visible (or scene3d unavailable on this device) yields no view: the layer draws
+    // nothing. Frames without a scene3d layer never reach the mesh pass.
+    const sceneViews = new Map<string, GPUTextureView>();
+    for (const layer of frame.layers) {
+      if (layer.layerType !== 'scene3d' || !layer.scene3d || sceneViews.has(layer.id)) continue;
+      const view = this.scene3d.render(device, gpu.format, layer.id, layer.scene3d);
+      if (view) sceneViews.set(layer.id, view);
+    }
+    // Once per top-level frame (every nested precomp rendered above): free scene textures no longer drawn.
+    if (depth === 0) this.scene3d.retainOnly(device, collectScene3DIds(frame));
+
     const shapeLayers: { index: number; layer: ResolvedLayer }[] = [];
     const textLayers: { index: number; layer: ResolvedLayer }[] = [];
     const videoLayers: { index: number; layer: ResolvedLayer }[] = [];
@@ -4552,10 +4581,13 @@ export class WebGPURenderer {
       // browser-gated). Until it lands the layer resolves + persists but draws nothing here, keeping
       // frames with no beam byte-identical. `layer.beam` carries the resolved centreline + params.
       if (layer.layerType === 'beam') continue;
-      // Scene3D (B94): resolves (camera, lights, draw list over cached meshes) and persists; B95's isolated
-      // depth-buffered mesh pass draws it. Skipped here until then (it has no 2D payload), so frames are
-      // byte-identical with or without a scene3d layer.
-      if (layer.layerType === 'scene3d') continue;
+      // Scene3D (B95): its scene was rendered by the pre-pass above; the texture composites like an image
+      // (transform, opacity, masks, matte, blur / glow / shadow, effect stack, filters, blend mode). No view
+      // (nothing visible) = nothing to draw.
+      if (layer.layerType === 'scene3d') {
+        if (sceneViews.has(layer.id)) imageLayers.push({ index: i, layer });
+        continue;
+      }
       if (layer.layerType === 'text') {
         // Skip the layer being edited on-canvas - the textarea overlay renders its text.
         // Glyph stamps (animators / mixed styles) carry `<layerId>#g<i>` ids: hide those too.
@@ -4802,7 +4834,7 @@ export class WebGPURenderer {
         let sourceWidth = 0;
         let sourceHeight = 0;
         let textureKey = '';
-        let precompView: GPUTextureView | null = null; // set for precomp layers (pre-rendered texture)
+        let precompView: GPUTextureView | null = null; // set for precomp + scene3d layers (pre-rendered premultiplied texture)
         const imgFilters = { brightness: 0, contrast: 0, saturation: 0, exposure: 0, gamma: 1 };
         let imgEffects: ResolvedEffect[] = [];
         const imgCC = {
@@ -4889,6 +4921,18 @@ export class WebGPURenderer {
           // filters / CC stay identity; B57: the precomp's own effect stack (if any) runs on its texture
           // (warp / spatial / colour slots), so nothing behind the layer is touched.
           if (imgLayer.precomp.effects) imgEffects = imgLayer.precomp.effects;
+        } else if (imgLayer.layerType === 'scene3d') {
+          // B95: the mesh pass's premultiplied texture (comp-sized), plus the layer's own filters + effect stack.
+          const view = sceneViews.get(imgLayer.id);
+          if (!view || !imgLayer.scene3d) {
+            imageBindGroups.push(null);
+            continue;
+          }
+          precompView = view;
+          sourceWidth = imgLayer.scene3d.width;
+          sourceHeight = imgLayer.scene3d.height;
+          if (imgLayer.scene3d.filters) Object.assign(imgFilters, imgLayer.scene3d.filters);
+          if (imgLayer.scene3d.effects) imgEffects = imgLayer.scene3d.effects;
         } else {
           const img = imgLayer.image;
           if (!img) {
@@ -6185,6 +6229,7 @@ export class WebGPURenderer {
   }
 
   destroy(): void {
+    this.scene3d.destroy();
     this.activeTextKeys.clear();
     this.textTextureCache.clear();
     this.renderTree.clear();

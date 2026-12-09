@@ -17,7 +17,7 @@ import { isPathMask, maskPathAt, resolveMaskFeathers, setMaskVertexFeather, togg
 import type { TrackMatteMode } from '../../core/trackMatte';
 import type { MaskMode, RefineEdge } from '../../core/types';
 import { replaceSpansText } from '../../core/textRuns';
-import type { ShapeLayer, TextLayer, VideoLayer, ImageLayer, AdjustmentLayer, AudioLayer, ParticleLayer, GenerativePatternLayer, CameraLayer, AnimationItemLayer, LottieIconLayer, AnimatableProperty, Vec2, Vec4, RectangleShape, CircleShape, StarShape, PolygonShape, MotionPathAnchor, MotionPathLoop, Mask, MaskType, Layer, LayerShadow, LayerGlow, LayerBlur, BlurType, GlowMode, LayoutObjectLayer, LayoutContainerLayer, TextSpanStyle, TextLayoutConfig, TextGradientFill, ShapeModifierType, BlendMode } from '../../core/types';
+import type { ShapeLayer, TextLayer, VideoLayer, ImageLayer, AdjustmentLayer, AudioLayer, ParticleLayer, GenerativePatternLayer, CameraLayer, AnimationItemLayer, LottieIconLayer, AnimatableProperty, Vec2, Vec4, RectangleShape, CircleShape, StarShape, PolygonShape, MotionPathAnchor, MotionPathLoop, Mask, MaskType, Layer, LayerShadow, LayerGlow, LayerBlur, BlurType, GlowMode, LayoutObjectLayer, LayoutContainerLayer, TextSpanStyle, TextLayoutConfig, TextGradientFill, ShapeModifierType, BlendMode, Scene3DLayer } from '../../core/types';
 import { BLEND_MODES, BLEND_MODE_META, BLENDABLE_LAYER_TYPES, isLayerBlendRendered } from '../../core/effects/blendModes';
 import { GLOW_PRESETS, applyGlowPreset } from '../../core/effects/glowParams';
 
@@ -263,15 +263,17 @@ export function Inspector() {
   // material/pattern in the data model or renderer, so text used to get an Advanced
   // tab containing two permanently-empty sections.
   const hasAdvanced = isShape;
-  // Adjustment layers (B11b) are all about their effect stack, so they get the Effects tab too.
-  const hasEffects = isText || isShape || isVideo || isImage || layer.type === 'adjustment';
+  // Adjustment layers (B11b) are all about their effect stack, so they get the Effects tab too. A 3D scene
+  // (B95) composites like footage: Effects (motion blur / shadow / glow / blur), Masks and Filters apply to it.
+  const isScene3D = layer.type === 'scene3d';
+  const hasEffects = isText || isShape || isVideo || isImage || layer.type === 'adjustment' || isScene3D;
 
   const tabs: { id: InspectorTab; label: string; icon: React.ReactNode; show: boolean }[] = [
     { id: 'properties', label: 'Properties', icon: <Sliders size={13} />, show: true },
     { id: 'advanced', label: 'Advanced', icon: <Layers size={13} />, show: hasAdvanced },
     // Adjustment layers (B11b-gpu) get the same Filters panel: its effects apply to everything below. Video
-    // layers (B91) take the stack directly on the footage.
-    { id: 'filters', label: 'Filters', icon: <SlidersHorizontal size={13} />, show: isImage || isVideo || layer.type === 'adjustment' },
+    // layers (B91) take the stack directly on the footage, 3D scenes (B95) on their rendered frame.
+    { id: 'filters', label: 'Filters', icon: <SlidersHorizontal size={13} />, show: isImage || isVideo || layer.type === 'adjustment' || isScene3D },
     { id: 'colorCorrection', label: 'Color', icon: <Palette size={13} />, show: isImage },
     { id: 'motionPath', label: 'Motion Path', icon: <Route size={13} />, show: true },
     { id: 'effects', label: 'Effects', icon: <Wand2 size={13} />, show: hasEffects },
@@ -388,8 +390,8 @@ function InspectorTabContent({ tab, layer }: { tab: InspectorTab; layer: Layer }
     return <EffectsSection layer={layer} />;
   }
 
-  if (tab === 'filters' && (isImage || isVideo || layer.type === 'adjustment')) {
-    return <ImageFiltersPanel layer={layer as ImageLayer | AdjustmentLayer | VideoLayer} />;
+  if (tab === 'filters' && (isImage || isVideo || layer.type === 'adjustment' || layer.type === 'scene3d')) {
+    return <ImageFiltersPanel layer={layer as ImageLayer | AdjustmentLayer | VideoLayer | Scene3DLayer} />;
   }
 
   if (tab === 'colorCorrection' && isImage) {

@@ -42,9 +42,10 @@ export function parseAgentEffects(raw: unknown): LayerEffect[] {
 
 export type LayerEffectsRoute = 'direct' | 'wrap';
 
-/** Image / video (B91) / adjustment / precomp layers carry the stack; text, shape and lottie are nested first. */
+/** Image / video (B91) / adjustment / precomp / scene3d (B95) layers carry the stack; text, shape and lottie
+ *  are nested first. */
 export function layerEffectsRoute(type: Layer['type']): LayerEffectsRoute | null {
-  if (type === 'image' || type === 'video' || type === 'adjustment' || type === 'precomp') return 'direct';
+  if (type === 'image' || type === 'video' || type === 'adjustment' || type === 'precomp' || type === 'scene3d') return 'direct';
   if (type === 'text' || type === 'shape' || type === 'lottieIcon') return 'wrap';
   return null;
 }

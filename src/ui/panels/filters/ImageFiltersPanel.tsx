@@ -1,12 +1,12 @@
 import { useState, useCallback, Fragment } from 'react';
 import { ChevronRight, Search, RotateCcw, Upload, ChevronUp, ChevronDown, X, Eye, EyeOff, Layers, Lock, Bookmark, Sparkles, SlidersHorizontal } from 'lucide-react';
 import { FILTER_CATEGORIES, type FilterDef, type FilterCategory } from './filterDefinitions';
-import type { ImageLayer, AdjustmentLayer, VideoLayer, LayerEffect } from '../../../core/types';
+import type { ImageLayer, AdjustmentLayer, VideoLayer, Scene3DLayer, LayerEffect } from '../../../core/types';
 
-// The panel edits an image or video (B91) layer's own filters / effect stack, or an adjustment layer's
-// (B11b-gpu), whose stack applies to everything below it. All carry `filters` (partial on an adjustment
-// / video), `effects`, `blur` and `glow`.
-type FilterableLayer = ImageLayer | AdjustmentLayer | VideoLayer;
+// The panel edits an image, video (B91) or 3D scene (B95) layer's own filters / effect stack, or an adjustment
+// layer's (B11b-gpu), whose stack applies to everything below it. All carry `filters` (partial on an
+// adjustment / video / scene), `effects`, `blur` and `glow`.
+type FilterableLayer = ImageLayer | AdjustmentLayer | VideoLayer | Scene3DLayer;
 import { useEditorStore } from '../../../store/editor';
 import { useEffectPresetStore } from '../../../store/effectPresets';
 import { STYLIZE_PRESETS, applyStylizePreset, type StylizePreset } from '../../../core/effects/stylizePresets';
