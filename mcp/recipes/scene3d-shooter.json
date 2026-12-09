@@ -1,0 +1,52 @@
+{
+  "id": "scene3d-shooter",
+  "name": "3D range shooter: shots with muzzle flash, casings, recoil and impact (real 3D)",
+  "category": "3d",
+  "description": "The B96 content kit in one call: a real 3D scene layer with a low-poly range shooter (plaid shirt, vest, ripped jeans, ear protection) standing side-on in the aiming stance with a scoped rifle in the right hand, seen from the shooter's right on a dusty ground under a warm key + cool rim. Each shot fires the muzzle flash (emissive star + light pulse) and ejects a brass casing that tumbles, bounces and settles, while the character kicks back into the recoil pose and settles onto the sights again; an optional ground impact throws rocks and dust in front of the shooter a couple of frames later. Everything runs on the scene clock, so slowmo below 1 from the first shot slows the flash, the casings, the debris and the recoil together (the camera keeps real time). Keep editing on returns.layerId: editor.setScene3DPose (rigId shooter), editor.addScene3DTriggers (emitters rifle-flash, rifle-casings, impact), editor.setKeyframes on scene3d.camera.* for a camera move, editor.addScene3DText for a 3D title.",
+  "source": [
+    "Impact track brief (Dec 2026): a low-poly twin of the shooter in a 3D world, the shot read through flash, casing and impact, one consistent finish over footage and CG",
+    "r05 impact / boom moment: the hit lands on one frame (the flash peaks on the trigger frame and is gone within a few frames) and the energy eases out (the recoil kick eases back onto the sights) (TASTE.md 3, 10)",
+    "B96 Scene3D content kit: humanoid + pose rig (aim / recoil solved by two-bone IK onto the rifle), rifle sockets, analytic casings / debris / flash emitters on the scene clock"
+  ],
+  "taste": ["TASTE.md 9 Camera (eased moves, no linear starts)"],
+  "params": {
+    "shots": { "type": "number", "default": 2, "min": 1, "max": 6, "description": "How many shots." },
+    "firstShot": { "type": "number", "default": 12, "min": 0, "description": "First shot, frames after the start (30 fps frames)." },
+    "interval": { "type": "number", "default": 16, "min": 10, "description": "Frames between shots (30 fps frames; on the scene clock)." },
+    "impact": { "type": "enum", "enum": ["yes", "no"], "default": "yes", "description": "A ground impact (rocks + dust) for each shot." },
+    "impactDistance": { "type": "number", "default": 2.2, "min": 0.3, "description": "Where the impact bursts: scene units in front of the shooter along the aim, on the ground (the default stays in frame)." },
+    "travel": { "type": "number", "default": 2, "min": 0, "description": "Frames from a shot to its impact (30 fps frames)." },
+    "slowmo": { "type": "number", "default": 1, "min": 0.05, "max": 4, "description": "Scene speed from the first shot on (0.25 = quarter-speed bullet time; 1 = real time)." },
+    "name": { "type": "string", "default": "Range Shooter", "description": "Layer name." }
+  },
+  "length30": "firstShot + shots * interval / slowmo + 36",
+  "checkFrames30": ["firstShot", "firstShot + 2", "firstShot + 9", "firstShot + 30"],
+  "lets": {
+    "s0": "f(firstShot)"
+  },
+  "steps": [
+    { "id": "scene", "action": "editor.addScene3DLayer", "args": { "options": { "preset": "shooter", "name": "{{name}}" } }, "layer": true },
+    { "let": { "L": "@scene.result" } },
+    { "action": "agent.setClipTiming", "args": { "layerId": "{{L}}", "timing": { "startFrame": "{{start}}", "endFrame": "{{end}}" } } },
+    { "action": "editor.setScene3DSpeed", "args": { "layerId": "{{L}}", "segments": [{ "frame": "{{start + s0}}", "speed": "{{slowmo}}" }] }, "when": "slowmo != 1" },
+    {
+      "action": "editor.addScene3DEmitter",
+      "args": { "layerId": "{{L}}", "spec": { "id": "impact", "name": "Impact", "kind": "debris", "position": ["{{impactDistance}}", 0, 0.15], "direction": [-0.35, 1, 0], "params": { "count": 16, "dustCount": 9, "speed": 2.6 } } },
+      "when": "impact == 'yes'"
+    },
+    {
+      "forEach": "range(shots)",
+      "as": "k",
+      "steps": [
+        { "let": { "s": "s0 + k * f(interval)" } },
+        { "action": "editor.addScene3DTriggers", "args": { "layerId": "{{L}}", "frames": ["{{s}}"], "emitterIds": ["rifle-flash", "rifle-casings"] } },
+        { "action": "editor.addScene3DTriggers", "args": { "layerId": "{{L}}", "frames": ["{{s + f(travel)}}"], "emitterIds": ["impact"] }, "when": "impact == 'yes'" },
+        { "action": "editor.setScene3DPose", "args": { "layerId": "{{L}}", "rigId": "shooter", "pose": "aim", "options": { "frame": "{{s}}", "ease": [0.15, 0.85, 0.3, 1] } } },
+        { "action": "editor.setScene3DPose", "args": { "layerId": "{{L}}", "rigId": "shooter", "pose": "recoil", "options": { "frame": "{{s + f(2)}}", "ease": "ease-in-out" } } },
+        { "action": "editor.setScene3DPose", "args": { "layerId": "{{L}}", "rigId": "shooter", "pose": "aim", "options": { "frame": "{{s + f(9)}}", "ease": "ease-in-out" } } }
+      ]
+    }
+  ],
+  "returns": { "layerId": "{{L}}", "rigId": "shooter", "rifleId": "rifle", "emitters": "{{impact == 'yes' ? ['rifle-flash', 'rifle-casings', 'impact'] : ['rifle-flash', 'rifle-casings']}}", "firstShotSceneFrame": "{{s0}}", "endFrame": "{{end}}" },
+  "example": { "params": { "shots": 2, "slowmo": 0.5 }, "startFrame": 0 }
+}

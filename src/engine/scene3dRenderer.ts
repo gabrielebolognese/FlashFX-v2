@@ -21,6 +21,7 @@
 
 import type { ResolvedScene3D, Scene3DMeshData } from '../core/scene3d/types';
 import { SCENE3D_ITEM_BYTES, SCENE3D_SCENE_FLOATS, packScene3DItems, packScene3DScene } from '../core/scene3d/gpuPack';
+import { isScene3DTransparent } from '../core/scene3d/shading';
 
 /** MSAA sample count of the mesh pass. */
 export const SCENE3D_MSAA = 4;
@@ -117,7 +118,10 @@ fn lightAt(n: vec3f, p: vec3f) -> vec3f {
   let s = item.base.w;
   let lit = lightAt(n, f.wpos);
   let rgb = clamp(albedo(f.obj) * (vec3f(1.0 - s) + s * lit) + item.emissive.rgb, vec3f(0.0), vec3f(1.0));
-  let a = clamp(item.emissive.w, 0.0, 1.0);
+  // B96 soft fade (shading.ts softFade): 1 for a hard surface (radius 0), so other items are unchanged.
+  let sr = item.patParams.z;
+  let sf = select(1.0, clamp((sr - length(f.obj)) / max(1e-6, sr * item.patParams.w), 0.0, 1.0), sr > 0.0);
+  let a = clamp(item.emissive.w, 0.0, 1.0) * (sf * sf * (3.0 - 2.0 * sf));
   return vec4f(rgb * a, a);
 }
 `;
@@ -332,7 +336,7 @@ export class Scene3DRenderer {
         const m = meshes[i];
         if (!m) continue;
         const it = items[i];
-        const key: PipelineKey = `${it.material.opacity < 1 ? 'blend' : 'opaque'}-${it.mirrored ? 'cw' : 'ccw'}`;
+        const key: PipelineKey = `${isScene3DTransparent(it.material) ? 'blend' : 'opaque'}-${it.mirrored ? 'cw' : 'ccw'}`;
         const pl = s.pipelines[key];
         if (pl !== current) { pass.setPipeline(pl); current = pl; }
         pass.setBindGroup(0, s.bindGroup!, [i * s.stride]);

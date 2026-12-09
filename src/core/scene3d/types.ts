@@ -18,8 +18,14 @@
 import type { AnimatableProperty, ImageFilters, ResolvedEffect } from '../types';
 import type { Mat4, Vec2, Vec3 } from '../mat4';
 
-export type Scene3DPrimitiveKind = 'box' | 'sphere' | 'cylinder' | 'cone' | 'capsule' | 'plane' | 'extrude';
-export const SCENE3D_PRIMITIVES: readonly Scene3DPrimitiveKind[] = ['box', 'sphere', 'cylinder', 'cone', 'capsule', 'plane', 'extrude'];
+export type Scene3DPrimitiveKind = 'box' | 'sphere' | 'cylinder' | 'cone' | 'capsule' | 'plane' | 'extrude' | 'rock' | 'text3d';
+export const SCENE3D_PRIMITIVES: readonly Scene3DPrimitiveKind[] = ['box', 'sphere', 'cylinder', 'cone', 'capsule', 'plane', 'extrude', 'rock', 'text3d'];
+
+/** B96: one glyph island of a 3D text mesh: its outline + the counters inside it (O, A, R), scene units, y-up. */
+export interface Scene3DTextShape {
+  outer: Vec2[];
+  holes?: Vec2[][];
+}
 
 /**
  * A mesh source: a parametric primitive (B96 adds kit generators). Every primitive is centred on its node's
@@ -39,7 +45,16 @@ export type Scene3DMeshSource =
   | { kind: 'plane'; width: number; depth: number }
   /** A polygon in the XY plane (outer ring + optional holes, either winding) extruded along Z by `depth`,
    *  centred on z = 0: caps face +Z / -Z, flat side walls. A logo / letter silhouette facing the camera. */
-  | { kind: 'extrude'; points: Vec2[]; holes?: Vec2[][]; depth: number };
+  | { kind: 'extrude'; points: Vec2[]; holes?: Vec2[][]; depth: number }
+  /** B96: a seeded low-poly rock: an icosphere (detail 0 = 20 faces, 1 = 80, 2 = 320) of `radius` whose
+   *  vertices are pushed in / out by up to `roughness` x radius (hash of `seed`), always flat-faceted. */
+  | { kind: 'rock'; radius: number; detail: number; seed: number; roughness: number }
+  /** B96: extruded 3D text. `shapes` are the glyph outlines baked from the font when the text was set
+   *  (editor.addScene3DText / updateScene3DText), so resolve and export never wait for a font; `text`,
+   *  `font`, `weight` and `size` (the em size, scene units) record what they were baked from. Centred on the
+   *  node origin in XY, extruded along Z by `depth` (caps face +Z / -Z), with an optional 45-degree `chamfer`
+   *  (scene units, shrunk where a glyph is too thin for it) on both cap edges. */
+  | { kind: 'text3d'; text: string; font: string; weight: number; size: number; depth: number; chamfer: number; shapes: Scene3DTextShape[] };
 
 /** Procedural surface pattern, evaluated in the mesh's OBJECT space (it sticks to the mesh as it moves). */
 export interface Scene3DPattern {
@@ -147,6 +162,111 @@ export interface Scene3DCamera {
   fov: AnimatableProperty;
 }
 
+// ---------------------------------------------------------------------------------------------
+// B96 emitters: procedural, analytic, scene-time-driven pieces fired at trigger times.
+// ---------------------------------------------------------------------------------------------
+
+export type Scene3DEmitterKind = 'casings' | 'debris' | 'flash';
+export const SCENE3D_EMITTER_KINDS: readonly Scene3DEmitterKind[] = ['casings', 'debris', 'flash'];
+
+/** Brass casings: ejected along `direction` (inside a cone), tumbling end over end, bouncing on the ground
+ *  plane with restitution + friction and settling flat. */
+export interface Scene3DCasingParams {
+  /** Casings per trigger. */
+  count: number;
+  /** Launch speed, units / second, and its +- random fraction. */
+  speed: number;
+  speedJitter: number;
+  /** Half-angle of the launch cone around `direction`, degrees. */
+  spread: number;
+  /** Tumble rate, degrees / second (decays at each bounce). */
+  spin: number;
+  /** Gravity, units / second^2, pulling toward -Y. */
+  gravity: number;
+  /** World height of the ground plane the pieces land on. */
+  groundY: number;
+  /** Fraction of the vertical speed kept at a bounce (0 = dead stop). */
+  restitution: number;
+  /** Fraction of the sliding speed lost at a bounce. */
+  friction: number;
+  /** Casing length, scene units (radius = 0.2 x length). */
+  size: number;
+  color: Vec3;
+  /** Seconds a casing stays after its trigger (0 = for good). */
+  lifetime: number;
+}
+
+/** A ground impact: low-poly rocks thrown out (bouncing + settling like casings) + soft dust puffs that
+ *  drift out, grow and fade. Emitted at `position` (usually on the ground), around `direction`. */
+export interface Scene3DDebrisParams {
+  count: number;
+  speed: number;
+  speedJitter: number;
+  spread: number;
+  spin: number;
+  gravity: number;
+  groundY: number;
+  restitution: number;
+  friction: number;
+  /** Rock radius, scene units (each rock varies 0.5x..1.25x). */
+  size: number;
+  color: Vec3;
+  lifetime: number;
+  /** Dust puffs per trigger (0 = none). */
+  dustCount: number;
+  /** Puff diameter at birth, scene units, and how many times larger it grows. */
+  dustSize: number;
+  dustGrowth: number;
+  /** Seconds a puff lives (fades in fast, out slowly). */
+  dustLifetime: number;
+  dustColor: Vec3;
+  /** Peak puff opacity. */
+  dustOpacity: number;
+}
+
+/** Muzzle flash: an emissive cone along `direction` + `spikes` radiating cones (a star), opacity and size
+ *  falling over `duration`, plus a point-light pulse. Each trigger gets its own seeded length / spin. */
+export interface Scene3DFlashParams {
+  /** Flash length, scene units. */
+  size: number;
+  /** Scene frames the flash lasts (fractional allowed). */
+  duration: number;
+  /** Radiating side spikes (0..8). */
+  spikes: number;
+  /** Core colour and spike colour. */
+  color: Vec3;
+  color2: Vec3;
+  /** Emissive strength at the peak. */
+  intensity: number;
+  /** Point-light pulse at the peak (0 = no light) and its reach, scene units. */
+  lightIntensity: number;
+  lightRange: number;
+  lightColor: Vec3;
+}
+
+interface Scene3DEmitterBase {
+  /** Shares the node / light id namespace. */
+  id: string;
+  name: string;
+  enabled: boolean;
+  /** Emit from this node: its world transform AT EACH TRIGGER places the emission (a rifle's ejection port
+   *  socket, a muzzle socket). Absent = world space. */
+  nodeId?: string;
+  /** Emission point, scene units, in `nodeId`'s space when set. */
+  position: Vec3;
+  /** Emission direction in the same space (normalized at use). */
+  direction: Vec3;
+  /** Trigger times, SCENE frames (frames since the clip start at 1x, through the scene clock), ascending. */
+  triggers: number[];
+  /** Seed of every random choice (house mulberry32 hash of seed, trigger and piece). */
+  seed: number;
+}
+
+export type Scene3DEmitter =
+  | (Scene3DEmitterBase & { kind: 'casings'; params: Scene3DCasingParams })
+  | (Scene3DEmitterBase & { kind: 'debris'; params: Scene3DDebrisParams })
+  | (Scene3DEmitterBase & { kind: 'flash'; params: Scene3DFlashParams });
+
 export interface Scene3D {
   version: 1;
   nodes: Scene3DNode[];
@@ -154,6 +274,8 @@ export interface Scene3D {
   camera: Scene3DCamera;
   /** Scene time in seconds at a COMP frame. Absent or unkeyed = identity (seconds since the in-point). */
   time?: AnimatableProperty;
+  /** B96: casings / debris / muzzle-flash emitters (absent = none). */
+  emitters?: Scene3DEmitter[];
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -184,6 +306,9 @@ export interface ResolvedScene3DMaterial {
   /** emissiveColor x emissiveIntensity (rgb, may exceed 1). */
   emissive: Vec3;
   opacity: number;
+  /** B96 (emitted dust puffs): alpha fades to 0 at `radius` from the object origin (object space), starting at
+   *  radius x (1 - softness). Absent = hard surface. Makes the item transparent. */
+  soft?: { radius: number; softness: number };
 }
 
 export interface ResolvedScene3DLight {
@@ -218,6 +343,7 @@ export interface ResolvedScene3DCamera {
 }
 
 export interface Scene3DDrawItem {
+  /** The node id, or `<emitterId>#<trigger>.<piece>` for a B96 emitted piece. */
   nodeId: string;
   mesh: Scene3DMeshData;
   /** object -> world. */
@@ -242,7 +368,7 @@ export interface ResolvedScene3D {
   sceneFrame: number;
   camera: ResolvedScene3DCamera;
   lights: ResolvedScene3DLight[];
-  /** Opaque items in node order, then transparent ones (opacity < 1) back to front. */
+  /** Opaque items in node order (then emitted pieces), then transparent ones (opacity < 1 or soft) back to front. */
   items: Scene3DDrawItem[];
   /** Every node's world matrix (hidden and group nodes included), for attachments. */
   worlds: Record<string, Mat4>;

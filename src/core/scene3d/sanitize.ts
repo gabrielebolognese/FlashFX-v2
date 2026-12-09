@@ -9,8 +9,10 @@ import type { Vec3 } from '../mat4';
 import { normalizeMeshSource } from './meshes';
 import { SCENE3D_FOV_MAX, SCENE3D_FOV_MIN } from './camera';
 import { createDefaultScene3D, makeCamera, parsePattern, SCENE3D_MAX_LIGHTS, SCENE3D_MAX_NODES } from './edit';
-import type { Scene3D, Scene3DCamera, Scene3DLight, Scene3DMaterial, Scene3DNode, Scene3DNodeTransform } from './types';
+import type { Scene3D, Scene3DCamera, Scene3DEmitter, Scene3DLight, Scene3DMaterial, Scene3DNode, Scene3DNodeTransform } from './types';
 import { SCENE3D_LIGHT_KINDS } from './types';
+import { isEmitterKind, normalizeEmitterParams, normalizeTriggers, SCENE3D_EMITTER_DIRECTION, SCENE3D_MAX_EMITTERS } from './kit/emitters';
+import { makeEmitter } from './kit/ops';
 
 const ID_RE = /^[A-Za-z_][A-Za-z0-9_-]{0,63}$/;
 const INTERPOLATIONS: readonly InterpolationType[] = ['linear', 'bezier', 'hold', 'spring'];
@@ -188,7 +190,34 @@ export function sanitizeScene3D(raw: unknown): Scene3D {
     lights.push(l);
   }
 
+  // B96 emitters: kind-checked, params clamped (bad values -> defaults), triggers cleaned, attachment remapped.
+  const emitters: Scene3DEmitter[] = [];
+  for (const re of (Array.isArray(raw.emitters) ? raw.emitters : []).filter(isObj)) {
+    if (emitters.length >= SCENE3D_MAX_EMITTERS) break;
+    if (!isEmitterKind(re.kind)) continue;
+    const kind = re.kind;
+    const id = claim(re.id, kind);
+    const pos = Array.isArray(re.position) && re.position.length >= 3 ? re.position : [];
+    const dirRaw = Array.isArray(re.direction) && re.direction.length >= 3 ? re.direction : [];
+    let dir: Vec3 = [fin(dirRaw[0], NaN), fin(dirRaw[1], NaN), fin(dirRaw[2], NaN)];
+    if (!dir.every(Number.isFinite) || Math.hypot(dir[0], dir[1], dir[2]) < 1e-9) dir = [...SCENE3D_EMITTER_DIRECTION[kind]] as Vec3;
+    const attach = typeof re.nodeId === 'string' ? idMap.get(re.nodeId) ?? re.nodeId : undefined;
+    emitters.push(makeEmitter({
+      id,
+      name: typeof re.name === 'string' && re.name.trim() ? re.name : id,
+      kind,
+      enabled: re.enabled !== false,
+      nodeId: attach && ids.has(attach) ? attach : undefined,
+      position: [fin(pos[0], 0), fin(pos[1], 0), fin(pos[2], 0)],
+      direction: dir,
+      triggers: normalizeTriggers(re.triggers, false),
+      seed: typeof re.seed === 'number' && Number.isFinite(re.seed) ? Math.round(re.seed) >>> 0 : 1,
+      params: normalizeEmitterParams(kind, re.params, undefined, false) as unknown as Record<string, unknown>,
+    }));
+  }
+
   const scene: Scene3D = { version: 1, nodes, lights, camera: camera(raw.camera) };
   if (raw.time !== undefined && raw.time !== null) scene.time = sanitizeSceneProp(raw.time, 's3d.scene.time', 'Scene Time', 0);
+  if (emitters.length) scene.emitters = emitters;
   return scene;
 }

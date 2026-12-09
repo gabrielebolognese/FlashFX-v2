@@ -6,13 +6,18 @@
 
 import earcut from 'earcut';
 import type { Vec2, Vec3 } from '../mat4';
-import type { Scene3DMeshData, Scene3DMeshSource, Scene3DPrimitiveKind } from './types';
+import { mulberry32 } from '../shapeModifiers';
+import type { Scene3DMeshData, Scene3DMeshSource, Scene3DPrimitiveKind, Scene3DTextShape } from './types';
 import { SCENE3D_PRIMITIVES } from './types';
 
 const MIN_SIZE = 1e-4;
 const MAX_SIZE = 1e5;
 const MAX_POLYGON_POINTS = 2048;
 const MAX_HOLES = 64;
+/** B96 text3d budgets (a long title in a curvy face stays well inside them). */
+export const SCENE3D_TEXT_MAX_SHAPES = 256;
+export const SCENE3D_TEXT_MAX_POINTS = 16384;
+export const SCENE3D_TEXT_MAX_CHARS = 200;
 
 /** Default parameters per primitive (a new node of that kind before any patch). */
 export const SCENE3D_MESH_DEFAULTS: { [K in Scene3DPrimitiveKind]: Extract<Scene3DMeshSource, { kind: K }> } = {
@@ -23,6 +28,8 @@ export const SCENE3D_MESH_DEFAULTS: { [K in Scene3DPrimitiveKind]: Extract<Scene
   capsule: { kind: 'capsule', radius: 0.3, length: 0.8, segments: 16, rings: 4 },
   plane: { kind: 'plane', width: 10, depth: 10 },
   extrude: { kind: 'extrude', points: [[-0.5, -0.5], [0.5, -0.5], [0.5, 0.5], [-0.5, 0.5]], depth: 0.3 },
+  rock: { kind: 'rock', radius: 0.15, detail: 0, seed: 1, roughness: 0.3 },
+  text3d: { kind: 'text3d', text: '', font: 'Bebas Neue', weight: 400, size: 1, depth: 0.25, chamfer: 0, shapes: [] },
 };
 
 /** Primitives whose surface is curved (built smooth, flat-faceted unless `smooth`). */
@@ -51,6 +58,22 @@ function count(raw: Record<string, unknown>, key: string, def: number, min: numb
   if (v === undefined) return def;
   if (typeof v !== 'number' || !Number.isFinite(v)) throw new Error(`mesh ${key} must be a number`);
   return Math.min(max, Math.max(min, Math.round(v)));
+}
+
+/** B96: a cleaned ring (duplicates, the closing point and collinear points removed), or null when fewer than
+ *  3 turning points remain. */
+export function cleanScene3DRing(raw: Vec2[]): Vec2[] | null {
+  try { return readRing(raw, 'ring'); } catch { return null; }
+}
+
+/** B96: whether rings (outline first, then holes) form one simple polygon with holes (the extrude rule). */
+export function isSimplePolygonWithHoles(rings: Vec2[][]): boolean {
+  try { assertSimplePolygon(rings); return true; } catch { return false; }
+}
+
+/** B96: even-odd point-in-polygon. */
+export function pointInScene3DRing(p: Vec2, ring: Vec2[]): boolean {
+  return pointInRing(p, ring);
 }
 
 function readRing(raw: unknown, label: string): Vec2[] {
@@ -192,6 +215,39 @@ export function normalizeMeshSource(raw: unknown): Scene3DMeshSource {
       if (total > MAX_POLYGON_POINTS) throw new Error(`extrude takes at most ${MAX_POLYGON_POINTS} points in all`);
       assertSimplePolygon([points, ...holes]);
       return { kind: 'extrude', points, ...(holes.length ? { holes } : {}), depth: size(raw, 'depth', d.depth) };
+    }
+    case 'rock': {
+      const d = SCENE3D_MESH_DEFAULTS.rock;
+      const seed = raw.seed === undefined ? d.seed : raw.seed;
+      if (typeof seed !== 'number' || !Number.isFinite(seed)) throw new Error('rock seed must be a number');
+      const rough = raw.roughness === undefined ? d.roughness : raw.roughness;
+      if (typeof rough !== 'number' || !Number.isFinite(rough)) throw new Error('rock roughness must be a number');
+      return { kind: 'rock', radius: size(raw, 'radius', d.radius), detail: count(raw, 'detail', d.detail, 0, 2), seed: Math.round(seed) >>> 0, roughness: Math.min(0.6, Math.max(0, rough)) };
+    }
+    case 'text3d': {
+      const d = SCENE3D_MESH_DEFAULTS.text3d;
+      if (!Array.isArray(raw.shapes) || raw.shapes.length === 0) {
+        throw new Error('a text3d mesh needs its glyph outlines baked from a font: add 3D text with editor.addScene3DText (and change it with editor.updateScene3DText)');
+      }
+      if (raw.shapes.length > SCENE3D_TEXT_MAX_SHAPES) throw new Error(`text3d takes at most ${SCENE3D_TEXT_MAX_SHAPES} glyph shapes`);
+      const shapes: Scene3DTextShape[] = raw.shapes.map((sh, i) => {
+        if (!isObj(sh)) throw new Error(`text3d shapes[${i}] must be { outer: [[x, y], ...], holes?: [...] }`);
+        const outer = readRing(sh.outer, `text3d shapes[${i}].outer`);
+        if (sh.holes !== undefined && sh.holes !== null && !Array.isArray(sh.holes)) throw new Error(`text3d shapes[${i}].holes must be an array of rings`);
+        const holes = Array.isArray(sh.holes) ? sh.holes.map((h, k) => readRing(h, `text3d shapes[${i}].holes[${k}]`)) : [];
+        if (holes.length > MAX_HOLES) throw new Error(`text3d shapes[${i}] has more than ${MAX_HOLES} holes`);
+        assertSimplePolygon([outer, ...holes]);
+        return holes.length ? { outer, holes } : { outer };
+      });
+      const total = shapes.reduce((n, sh) => n + sh.outer.length + (sh.holes ?? []).reduce((m, h) => m + h.length, 0), 0);
+      if (total > SCENE3D_TEXT_MAX_POINTS) throw new Error(`text3d takes at most ${SCENE3D_TEXT_MAX_POINTS} outline points in all (got ${total})`);
+      const text = typeof raw.text === 'string' ? raw.text.slice(0, SCENE3D_TEXT_MAX_CHARS) : d.text;
+      const font = typeof raw.font === 'string' && raw.font.trim() ? raw.font.trim().slice(0, 64) : d.font;
+      const weight = raw.weight === undefined ? d.weight : raw.weight;
+      if (typeof weight !== 'number' || !Number.isFinite(weight)) throw new Error('text3d weight must be a number');
+      const depth = size(raw, 'depth', d.depth);
+      const chamfer = size(raw, 'chamfer', d.chamfer, true);
+      return { kind: 'text3d', text, font, weight: Math.min(900, Math.max(100, Math.round(weight))), size: size(raw, 'size', d.size), depth, chamfer: Math.min(chamfer, depth * 0.45), shapes };
     }
   }
 }
@@ -341,18 +397,85 @@ function cylinderStrips(rt: number, rb: number, height: number): LatheRing[][] {
   return strips;
 }
 
-function buildExtrude(b: MeshBuilder, points: Vec2[], holes: Vec2[][], depth: number): void {
+/** Rings with the solid on their LEFT: the outline counter-clockwise, holes clockwise (y-up). */
+function orientRings(points: Vec2[], holes: Vec2[][]): Vec2[][] {
   const outer = ringArea(points) > 0 ? points : [...points].reverse();
-  const inner = holes.map((h) => (ringArea(h) < 0 ? h : [...h].reverse()));
-  const rings = [outer, ...inner];
+  return [outer, ...holes.map((h) => (ringArea(h) < 0 ? h : [...h].reverse()))];
+}
+
+/** Every consecutive triple turns (not even nearly collinear: earcut would drop the middle point of an exactly
+ *  straight run and leave a T-junction against the walls). */
+function ringTurns(ring: Vec2[]): boolean {
+  for (let i = 0; i < ring.length; i++) {
+    const a = ring[(i + ring.length - 1) % ring.length], p = ring[i], b = ring[(i + 1) % ring.length];
+    const ux = p[0] - a[0], uy = p[1] - a[1], vx = b[0] - p[0], vy = b[1] - p[1];
+    const lu = Math.hypot(ux, uy), lv = Math.hypot(vx, vy);
+    if (lu < 1e-9 || lv < 1e-9) return false;
+    if (Math.abs(ux * vy - uy * vx) <= 1e-7 * lu * lv) return false;
+  }
+  return true;
+}
+
+/** Rings offset by `c` toward the solid (left side, mitred; a spike's mitre capped at 4c), or null when the
+ *  result is not a clean polygon with holes (an edge flipped, rings touch or cross, a hole left the outline,
+ *  a run went straight). */
+function insetRings(rings: Vec2[][], c: number): Vec2[][] | null {
+  const out: Vec2[][] = [];
+  for (const ring of rings) {
+    const n = ring.length;
+    const r: Vec2[] = [];
+    for (let i = 0; i < n; i++) {
+      const a = ring[(i + n - 1) % n], p = ring[i], b = ring[(i + 1) % n];
+      let e1x = p[0] - a[0], e1y = p[1] - a[1], e2x = b[0] - p[0], e2y = b[1] - p[1];
+      const l1 = Math.hypot(e1x, e1y) || 1, l2 = Math.hypot(e2x, e2y) || 1;
+      e1x /= l1; e1y /= l1; e2x /= l2; e2y /= l2;
+      const n1x = -e1y, n1y = e1x, n2x = -e2y, n2y = e2x;
+      let mx = n1x + n2x, my = n1y + n2y;
+      const ml = Math.hypot(mx, my);
+      if (ml < 1e-9) return null; // a hairpin: no inset direction
+      mx /= ml; my /= ml;
+      const cosHalf = mx * n1x + my * n1y;
+      const len = Math.min(4 * c, c / Math.max(1e-6, cosHalf));
+      r.push([p[0] + mx * len, p[1] + my * len]);
+    }
+    // Every inset edge keeps the direction of its source edge (no flipped / collapsed edge).
+    for (let i = 0; i < n; i++) {
+      const p = ring[i], q = ring[(i + 1) % n], pi = r[i], qi = r[(i + 1) % n];
+      const dot = (q[0] - p[0]) * (qi[0] - pi[0]) + (q[1] - p[1]) * (qi[1] - pi[1]);
+      if (!(dot > 0)) return null;
+    }
+    if (!ringTurns(r)) return null;
+    out.push(r);
+  }
+  if (!(ringArea(out[0]) > 0)) return null;
+  for (let k = 1; k < out.length; k++) if (!(ringArea(out[k]) < 0)) return null;
+  try { assertSimplePolygon(out); } catch { return null; }
+  return out;
+}
+
+/**
+ * One extruded solid: `rings` (solid on the left) from z = -depth/2 to +depth/2, caps facing +Z / -Z. With a
+ * chamfer c > 0 each cap is the ring set inset by c, joined to the full outline (at z = +-(depth/2 - c)) by a
+ * 45-degree band; the chamfer halves (4 tries) until the inset is a clean polygon, else none. Returns the
+ * chamfer used.
+ */
+function buildExtrudeSolid(b: MeshBuilder, rings: Vec2[][], depth: number, chamfer: number): number {
+  let c = Math.min(Math.max(0, chamfer), depth * 0.45);
+  let caps: Vec2[][] = rings;
+  if (c > 0) {
+    let inset: Vec2[][] | null = null;
+    for (let k = 0; k < 5 && !inset; k++, c /= 2) inset = insetRings(rings, c);
+    if (inset) { c *= 2; caps = inset; } else c = 0;
+  }
+  const zf = depth / 2, zb = -depth / 2;
+  const zs = zf - c;
   const flat: number[] = [];
   const holeIdx: number[] = [];
-  for (let r = 0; r < rings.length; r++) {
+  for (let r = 0; r < caps.length; r++) {
     if (r > 0) holeIdx.push(flat.length / 2);
-    for (const p of rings[r]) flat.push(p[0], p[1]);
+    for (const p of caps[r]) flat.push(p[0], p[1]);
   }
   const tris = earcut(flat, holeIdx, 2);
-  const zf = depth / 2, zb = -depth / 2;
   const n = flat.length / 2;
   const front: number[] = [], back: number[] = [];
   for (let i = 0; i < n; i++) front.push(b.vertex([flat[i * 2], flat[i * 2 + 1], zf], [0, 0, 1]));
@@ -361,17 +484,92 @@ function buildExtrude(b: MeshBuilder, points: Vec2[], holes: Vec2[][], depth: nu
     b.tri(front[tris[t]], front[tris[t + 1]], front[tris[t + 2]]);
     b.tri(back[tris[t]], back[tris[t + 1]], back[tris[t + 2]]);
   }
-  // Side walls: a CCW outline / CW hole has the solid on its left, so (dy, -dx) points out of the solid.
-  for (const ring of rings) {
+  // Side walls: a ring with the solid on its left has (dy, -dx) pointing out of the solid.
+  for (let r = 0; r < rings.length; r++) {
+    const ring = rings[r];
     for (let i = 0; i < ring.length; i++) {
       const p = ring[i], q = ring[(i + 1) % ring.length];
-      const nrm: Vec3 = [q[1] - p[1], -(q[0] - p[0]), 0];
-      const fp = b.vertex([p[0], p[1], zf], nrm), fq = b.vertex([q[0], q[1], zf], nrm);
-      const bq = b.vertex([q[0], q[1], zb], nrm), bp = b.vertex([p[0], p[1], zb], nrm);
+      const ex = q[0] - p[0], ey = q[1] - p[1];
+      const el = Math.hypot(ex, ey) || 1;
+      const ox = ey / el, oy = -ex / el;
+      const nrm: Vec3 = [ey, -ex, 0]; // normalized by vertex() (the B94 extrude's exact arithmetic)
+      const fp = b.vertex([p[0], p[1], zs], nrm), fq = b.vertex([q[0], q[1], zs], nrm);
+      const bq = b.vertex([q[0], q[1], -zs], nrm), bp = b.vertex([p[0], p[1], -zs], nrm);
       b.tri(fp, fq, bq);
       b.tri(fp, bq, bp);
+      if (c > 0) {
+        // 45-degree bands: the outline edge at +-zs to the inset edge at +-depth/2.
+        const pi = caps[r][i], qi = caps[r][(i + 1) % ring.length];
+        for (const s of [1, -1]) {
+          const nb: Vec3 = [ox, oy, s];
+          const a0 = b.vertex([p[0], p[1], s * zs], nb), a1 = b.vertex([q[0], q[1], s * zs], nb);
+          const c1 = b.vertex([qi[0], qi[1], s * zf], nb), c0 = b.vertex([pi[0], pi[1], s * zf], nb);
+          b.tri(a0, a1, c1);
+          b.tri(a0, c1, c0);
+        }
+      }
     }
   }
+  return c;
+}
+
+function buildExtrude(b: MeshBuilder, points: Vec2[], holes: Vec2[][], depth: number): void {
+  buildExtrudeSolid(b, orientRings(points, holes), depth, 0);
+}
+
+/** B96: every glyph island of a text3d source, extruded (one closed solid per island). */
+function buildText3D(b: MeshBuilder, shapes: Scene3DTextShape[], depth: number, chamfer: number): void {
+  for (const sh of shapes) buildExtrudeSolid(b, orientRings(sh.outer, sh.holes ?? []), depth, chamfer);
+}
+
+/** The chamfer each glyph island of a text3d source really gets (the requested one, or less on thin parts). */
+export function text3dChamfers(src: Extract<Scene3DMeshSource, { kind: 'text3d' }>): number[] {
+  return src.shapes.map((sh) => buildExtrudeSolid(new MeshBuilder(), orientRings(sh.outer, sh.holes ?? []), src.depth, src.chamfer));
+}
+
+// Icosahedron (12 vertices, 20 faces) for the B96 rock.
+const ICO_T = (1 + Math.sqrt(5)) / 2;
+const ICO_V: Vec3[] = [
+  [-1, ICO_T, 0], [1, ICO_T, 0], [-1, -ICO_T, 0], [1, -ICO_T, 0],
+  [0, -1, ICO_T], [0, 1, ICO_T], [0, -1, -ICO_T], [0, 1, -ICO_T],
+  [ICO_T, 0, -1], [ICO_T, 0, 1], [-ICO_T, 0, -1], [-ICO_T, 0, 1],
+];
+const ICO_F: [number, number, number][] = [
+  [0, 11, 5], [0, 5, 1], [0, 1, 7], [0, 7, 10], [0, 10, 11], [1, 5, 9], [5, 11, 4], [11, 10, 2], [10, 7, 6], [7, 1, 8],
+  [3, 9, 4], [3, 4, 2], [3, 2, 6], [3, 6, 8], [3, 8, 9], [4, 9, 5], [2, 4, 11], [6, 2, 10], [8, 6, 7], [9, 8, 1],
+];
+
+/** B96 rock: a subdivided icosahedron, each vertex pushed along its ray by a seeded factor. Scaling along rays
+ *  keeps every face's orientation as seen from the centre, so the jittered solid stays a valid closed mesh. */
+function buildRock(b: MeshBuilder, radius: number, detail: number, seed: number, roughness: number): void {
+  const verts: Vec3[] = ICO_V.map((v) => { const l = Math.hypot(v[0], v[1], v[2]); return [v[0] / l, v[1] / l, v[2] / l]; });
+  let faces = ICO_F.map((f) => [...f] as [number, number, number]);
+  for (let d = 0; d < detail; d++) {
+    const mid = new Map<string, number>();
+    const m = (a: number, c: number): number => {
+      const key = a < c ? `${a}_${c}` : `${c}_${a}`;
+      const hit = mid.get(key);
+      if (hit !== undefined) return hit;
+      const p = verts[a], q = verts[c];
+      const x = p[0] + q[0], y = p[1] + q[1], z = p[2] + q[2];
+      const l = Math.hypot(x, y, z) || 1;
+      verts.push([x / l, y / l, z / l]);
+      mid.set(key, verts.length - 1);
+      return verts.length - 1;
+    };
+    const next: [number, number, number][] = [];
+    for (const [a, c, e] of faces) {
+      const ab = m(a, c), bc = m(c, e), ca = m(e, a);
+      next.push([a, ab, ca], [c, bc, ab], [e, ca, bc], [ab, bc, ca]);
+    }
+    faces = next;
+  }
+  const rnd = mulberry32((seed * 2654435761) >>> 0);
+  const ids = verts.map((v) => {
+    const k = radius * (1 + roughness * (2 * rnd() - 1));
+    return b.vertex([v[0] * k, v[1] * k, v[2] * k], v);
+  });
+  for (const [a, c, e] of faces) b.tri(ids[a], ids[c], ids[e]);
 }
 
 /** Split every triangle into its own three vertices carrying the face normal (flat / low-poly shading). */
@@ -404,9 +602,12 @@ export function buildScene3DMesh(src: Scene3DMeshSource, smooth = false): Scene3
     case 'cylinder': buildLathe(b, cylinderStrips(src.radiusTop, src.radiusBottom, src.height), src.segments); break;
     case 'cone': buildLathe(b, cylinderStrips(0, src.radius, src.height), src.segments); break;
     case 'extrude': buildExtrude(b, src.points, src.holes ?? [], src.depth); break;
+    case 'rock': buildRock(b, src.radius, src.detail, src.seed, src.roughness); break;
+    case 'text3d': buildText3D(b, src.shapes, src.depth, src.chamfer); break;
   }
   let pos: number[] = b.pos, nrm: number[] = b.nrm, idx: number[] = b.idx;
-  if (isCurvedPrimitive(src.kind) && !smooth) ({ positions: pos, normals: nrm, indices: idx } = flattenMesh(b.pos, b.idx));
+  // Curved primitives are flat-faceted unless smooth; a rock is always faceted (its vertex normals are radial).
+  if ((isCurvedPrimitive(src.kind) && !smooth) || src.kind === 'rock') ({ positions: pos, normals: nrm, indices: idx } = flattenMesh(b.pos, b.idx));
   const min: Vec3 = [Infinity, Infinity, Infinity], max: Vec3 = [-Infinity, -Infinity, -Infinity];
   for (let i = 0; i < pos.length; i += 3) {
     for (let k = 0; k < 3; k++) {
@@ -426,9 +627,16 @@ export function buildScene3DMesh(src: Scene3DMeshSource, smooth = false): Scene3
   };
 }
 
+// Sources are immutable document values (an edit makes a new object), so the JSON of one object never changes:
+// memoizing it by identity keeps a big text3d source from being re-stringified every frame. The key is the
+// same string as JSON.stringify([src, tag]).
+const SOURCE_JSON = new WeakMap<object, string>();
+
 /** The cache key of a mesh: its full source + the shading that changes the vertex data. */
 export function scene3dMeshKey(src: Scene3DMeshSource, smooth = false): string {
-  return JSON.stringify([src, isCurvedPrimitive(src.kind) && smooth ? 'smooth' : 'flat']);
+  let json = SOURCE_JSON.get(src);
+  if (json === undefined) { json = JSON.stringify(src); SOURCE_JSON.set(src, json); }
+  return `[${json},"${isCurvedPrimitive(src.kind) && smooth ? 'smooth' : 'flat'}"]`;
 }
 
 const MESH_CACHE = new Map<string, Scene3DMeshData>();

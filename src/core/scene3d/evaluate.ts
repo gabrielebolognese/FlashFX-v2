@@ -7,9 +7,12 @@ import type { AnimatableProperty } from '../types';
 import type { Mat4, Vec3 } from '../mat4';
 import { composeModel, det3, multiply, normalMatrix, transformPoint } from '../mat4';
 import { getScene3DMesh } from './meshes';
-import { orbitBack, resolveOrbitCamera } from './camera';
+import { clampOrbit, orbitBack, orbitBasis, resolveOrbitCamera } from './camera';
+import { isScene3DTransparent } from './shading';
+import { SCENE3D_GPU_LIGHTS } from './gpuPack';
+import { expandScene3DEmitters } from './kit/emitters';
 import type {
-  ResolvedScene3D, ResolvedScene3DLight, ResolvedScene3DMaterial, Scene3D, Scene3DCamera, Scene3DDrawItem, Scene3DMaterial, Scene3DNode,
+  ResolvedScene3D, ResolvedScene3DLight, ResolvedScene3DMaterial, Scene3D, Scene3DCamera, Scene3DDrawItem, Scene3DMaterial, Scene3DMeshSource, Scene3DNode,
 } from './types';
 
 export type Scene3DNumberEvaluator = (prop: AnimatableProperty, frame: number) => number;
@@ -65,6 +68,26 @@ export function evaluateNodeWorlds(scene: Scene3D, sceneFrame: number, evalNumbe
   return out;
 }
 
+/**
+ * B96: one node's world matrix at a SCENE frame (its parent chain only; a missing node = null, a parent cycle
+ * stops at the repeat). Emitters use it to read where a socket was at each trigger.
+ */
+export function nodeWorldAt(scene: Scene3D, nodeId: string, sceneFrame: number, evalNumber: Scene3DNumberEvaluator, byId?: Map<string, Scene3DNode>): Mat4 | null {
+  const map = byId ?? new Map(scene.nodes.map((n) => [n.id, n]));
+  let node = map.get(nodeId);
+  if (!node) return null;
+  const chain: Scene3DNode[] = [];
+  const seen = new Set<string>();
+  while (node && !seen.has(node.id)) {
+    seen.add(node.id);
+    chain.push(node);
+    node = node.parentId ? map.get(node.parentId) : undefined;
+  }
+  let m = nodeLocalMatrix(chain[chain.length - 1], sceneFrame, evalNumber);
+  for (let i = chain.length - 2; i >= 0; i--) m = multiply(m, nodeLocalMatrix(chain[i], sceneFrame, evalNumber));
+  return m;
+}
+
 export function resolveScene3DMaterial(m: Scene3DMaterial | undefined, sceneFrame: number, evalNumber: Scene3DNumberEvaluator): ResolvedScene3DMaterial {
   if (!m) return { baseColor: [0.8, 0.8, 0.8], pattern: null, shading: 1, emissive: [0, 0, 0], opacity: 1 };
   const ei = Math.max(0, num(evalNumber, m.emissiveIntensity, sceneFrame, 0));
@@ -111,8 +134,8 @@ export function evaluateScene3D(input: Scene3DEvalInput): ResolvedScene3D {
   const worlds: Record<string, Mat4> = {};
   for (const [id, w] of worldsById) worlds[id] = w.world;
 
-  // Candidate items (node order); the camera needs their boxes for its near / far.
-  const pending: { node: Scene3DNode; world: Mat4; nm: Mat4; material: ResolvedScene3DMaterial }[] = [];
+  // Candidate items (node order, then B96 emitted pieces); the camera needs their boxes for its near / far.
+  const pending: { id: string; source: Scene3DMeshSource; smooth: boolean; world: Mat4; nm: Mat4; material: ResolvedScene3DMaterial }[] = [];
   for (const node of scene.nodes) {
     if (!node.mesh) continue;
     const w = worldsById.get(node.id);
@@ -121,12 +144,35 @@ export function evaluateScene3D(input: Scene3DEvalInput): ResolvedScene3D {
     if (material.opacity <= 0) continue;
     const nm = normalMatrix(w.world);
     if (!nm) continue; // zero scale: nothing to draw
-    pending.push({ node, world: w.world, nm, material });
+    pending.push({ id: node.id, source: node.mesh, smooth: node.smooth === true, world: w.world, nm, material });
   }
-  const meshes = pending.map((p) => getScene3DMesh(p.node.mesh!, p.node.smooth === true));
+  const camParams = cameraParamsAt(scene.camera, frame, evalNumber);
+  let emittedLights: ResolvedScene3DLight[] = [];
+  if (scene.emitters && scene.emitters.length > 0) {
+    const byId = new Map(scene.nodes.map((n) => [n.id, n]));
+    const memo = new Map<string, Mat4 | null>();
+    const basis = orbitBasis(clampOrbit(camParams));
+    const em = expandScene3DEmitters(scene.emitters, {
+      sceneTime,
+      fps,
+      camera: basis,
+      nodeWorldAt: (id, f) => {
+        const key = `${id}@${f}`;
+        if (!memo.has(key)) memo.set(key, nodeWorldAt(scene, id, f, evalNumber, byId));
+        return memo.get(key) ?? null;
+      },
+    });
+    for (const p of em.pieces) {
+      const nm = normalMatrix(p.world);
+      if (!nm || p.material.opacity <= 0) continue;
+      pending.push({ id: p.id, source: p.mesh, smooth: false, world: p.world, nm, material: p.material });
+    }
+    emittedLights = em.lights;
+  }
+  const meshes = pending.map((p) => getScene3DMesh(p.source, p.smooth));
 
   const aspect = input.width / Math.max(1, input.height);
-  const camera = resolveOrbitCamera(cameraParamsAt(scene.camera, frame, evalNumber), aspect, pending.map((p, i) => ({ ...meshes[i].bounds, world: p.world })));
+  const camera = resolveOrbitCamera(camParams, aspect, pending.map((p, i) => ({ ...meshes[i].bounds, world: p.world })));
 
   const opaque: Scene3DDrawItem[] = [];
   const transparent: Scene3DDrawItem[] = [];
@@ -135,7 +181,7 @@ export function evaluateScene3D(input: Scene3DEvalInput): ResolvedScene3D {
     const c: Vec3 = [(mesh.bounds.min[0] + mesh.bounds.max[0]) / 2, (mesh.bounds.min[1] + mesh.bounds.max[1]) / 2, (mesh.bounds.min[2] + mesh.bounds.max[2]) / 2];
     const depth = -transformPoint(multiply(camera.view, p.world), c[0], c[1], c[2])[2];
     const item: Scene3DDrawItem = {
-      nodeId: p.node.id,
+      nodeId: p.id,
       mesh,
       world: p.world,
       normalMatrix: p.nm,
@@ -144,7 +190,7 @@ export function evaluateScene3D(input: Scene3DEvalInput): ResolvedScene3D {
       material: p.material,
       depth,
     };
-    (p.material.opacity < 1 ? transparent : opaque).push(item);
+    (isScene3DTransparent(p.material) ? transparent : opaque).push(item);
   });
   // Back to front; equal depths keep node order (Array.prototype.sort is stable).
   transparent.sort((a, b) => b.depth - a.depth);
@@ -167,5 +213,7 @@ export function evaluateScene3D(input: Scene3DEvalInput): ResolvedScene3D {
     }
   }
 
-  return { width: input.width, height: input.height, sceneTime, sceneFrame, camera, lights, items: [...opaque, ...transparent], worlds };
+  // B96: flash lights join after the scene's own; the shader holds 8, so the twin sees the same 8.
+  for (const l of emittedLights) if (lights.length < SCENE3D_GPU_LIGHTS) lights.push(l);
+  return { width: input.width, height: input.height, sceneTime, sceneFrame, camera, lights: lights.slice(0, SCENE3D_GPU_LIGHTS), items: [...opaque, ...transparent], worlds };
 }

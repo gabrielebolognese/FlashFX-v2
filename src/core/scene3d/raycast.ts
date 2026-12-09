@@ -10,7 +10,7 @@
 
 import type { Mat4, Vec3 } from '../mat4';
 import { invert, transformPoint } from '../mat4';
-import { shadeScene3DPoint } from './shading';
+import { isScene3DTransparent, shadeScene3DPoint } from './shading';
 import type { ResolvedScene3D, ResolvedScene3DCamera, Scene3DDrawItem } from './types';
 
 export interface Scene3DRay {
@@ -165,7 +165,7 @@ export function raycastScene3D(scene: ResolvedScene3D, ndcX: number, ndcY: numbe
   scene.items.forEach((item, index) => {
     const h = hitItem(ray, item, index, eye);
     if (!h || !inRange(h)) return;
-    if (item.material.opacity < 1) transparent.push(h);
+    if (isScene3DTransparent(item.material)) transparent.push(h);
     else if (!opaque || h.t < opaque.t) opaque = h;
   });
   const o = opaque as Scene3DHit | null;

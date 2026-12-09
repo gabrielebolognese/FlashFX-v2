@@ -45,7 +45,7 @@ import type {
   ShapeModifierType,
   ShapeRepeater,
 } from './types';
-import { createDefaultScene3D } from './scene3d/edit';
+import { createScene3DPreset, type Scene3DPreset } from './scene3d/kit/templates';
 
 let idCounter = 0;
 export function uid(): string {
@@ -173,13 +173,14 @@ export function createAdjustmentLayer(name: string, durationFrames: number): Adj
 }
 
 /** A Scene3D layer (B94): a real 3D scene rendered into a comp-sized frame, centred on the comp. 'default'
- *  holds a ground plane + a cube under three lights; 'empty' only the lights and the orbit camera. */
+ *  holds a ground plane + a cube under three lights; 'empty' only the lights and the orbit camera; B96 templates
+ *  'shooter' (a range shooter aiming a rifle) and 'impact' (a ground impact with debris). */
 export function createScene3DLayer(
   name: string,
   compW: number,
   compH: number,
   durationFrames: number,
-  preset: 'default' | 'empty' = 'default',
+  preset: Scene3DPreset = 'default',
 ): Scene3DLayer {
   return {
     id: uid(),
@@ -193,7 +194,7 @@ export function createScene3DLayer(
     transform: createTransform(compW / 2, compH / 2),
     inPoint: 0,
     outPoint: durationFrames,
-    scene3d: createDefaultScene3D(preset),
+    scene3d: createScene3DPreset(preset),
   };
 }
 

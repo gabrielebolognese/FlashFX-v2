@@ -5,7 +5,8 @@
 //   albedo  = pattern over baseColor at the OBJECT-space point (patterns stick to the mesh)
 //   lit     = sum(ambient) + sum(directional: max(0, n.l)) + sum(rim: (1 - max(0, n.v))^power x clamp(n.l + 0.5))
 //           + sum(point: max(0, n.l) x clamp(1 - (d / range)^2)^2)      (each term x the light's colour x intensity)
-//   colour  = albedo x mix(1, lit, shading) + emissive                    alpha = opacity
+//   colour  = albedo x mix(1, lit, shading) + emissive                    alpha = opacity x soft fade
+//   soft fade (B96 dust puffs) = smooth(clamp((radius - |objectPos|) / (radius x softness))), 1 without `soft`
 // Straight (non-premultiplied) output, not clamped (the renderer clamps / premultiplies).
 
 import type { Vec3 } from '../mat4';
@@ -66,6 +67,19 @@ export function lightAt(n: Vec3, p: Vec3, eye: Vec3, lights: ResolvedScene3DLigh
   return out;
 }
 
+/** B96: the alpha factor of a soft-edged material at an object-space point (1 for a hard surface). Smoothstep of
+ *  the distance from the object origin: 1 inside radius x (1 - softness), 0 at radius and beyond. */
+export function softFade(soft: ResolvedScene3DMaterial['soft'], p: Vec3): number {
+  if (!soft || !(soft.radius > 0)) return 1;
+  const f = clamp01((soft.radius - Math.hypot(p[0], p[1], p[2])) / Math.max(1e-6, soft.radius * soft.softness));
+  return f * f * (3 - 2 * f);
+}
+
+/** Whether an item draws in the transparent pass (blended back to front, no depth write). */
+export function isScene3DTransparent(m: ResolvedScene3DMaterial): boolean {
+  return m.opacity < 1 || (m.soft !== undefined && m.soft.radius > 0);
+}
+
 /** The straight colour + alpha of a surface point. `objectPos` drives the pattern, `worldPos` the lights. */
 export function shadeScene3DPoint(
   material: ResolvedScene3DMaterial, objectPos: Vec3, worldPos: Vec3, worldNormal: Vec3, eye: Vec3, lights: ResolvedScene3DLight[],
@@ -79,6 +93,6 @@ export function shadeScene3DPoint(
       albedo[1] * (1 - s + s * lit[1]) + material.emissive[1],
       albedo[2] * (1 - s + s * lit[2]) + material.emissive[2],
     ],
-    alpha: material.opacity,
+    alpha: material.opacity * softFade(material.soft, objectPos),
   };
 }

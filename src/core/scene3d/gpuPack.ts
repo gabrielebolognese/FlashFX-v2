@@ -13,7 +13,7 @@
 //   [44..47] baseColor.rgb, shading  [48..51] emissive.rgb, opacity
 //   [52..55] pattern colour.rgb, kind (0 none, 1 check, 2 stripe, 3 plaid)
 //   [56..59] pattern colour2.rgb (plaid crossings; = colour when absent), scale
-//   [60..63] axis index (x 0, y 1, z 2), band width, 0, 0
+//   [60..63] axis index (x 0, y 1, z 2), band width, soft radius (0 = hard), softness   (B96: the soft fade)
 
 import type { ResolvedScene3D, ResolvedScene3DLight, Scene3DDrawItem, Scene3DPattern } from './types';
 
@@ -100,8 +100,8 @@ export function packScene3DItem(item: Scene3DDrawItem, out: Float32Array, offset
   out[offset + 59] = pp.scale;
   out[offset + 60] = pp.axis;
   out[offset + 61] = pp.width;
-  out[offset + 62] = 0;
-  out[offset + 63] = 0;
+  out[offset + 62] = m.soft && m.soft.radius > 0 ? m.soft.radius : 0;
+  out[offset + 63] = m.soft && m.soft.radius > 0 ? m.soft.softness : 0;
 }
 
 /** Every item block, `strideFloats` apart (>= SCENE3D_ITEM_FLOATS; the device's dynamic-offset alignment). */

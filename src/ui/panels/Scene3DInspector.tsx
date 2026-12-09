@@ -9,6 +9,7 @@ import type { Scene3DNode, Scene3DPrimitiveKind } from '../../core/scene3d/types
 import { sceneSecondsAt } from '../../core/scene3d/evaluate';
 import { speedSegmentsFromTime } from '../../core/scene3d/edit';
 import { isCurvedPrimitive } from '../../core/scene3d/meshes';
+import { Scene3DKitPanel } from './Scene3DKitPanel';
 
 // B94 - Scene3D Inspector tab: the orbit camera, the scene clock (speed from the playhead), the node list with
 // the selected node's transform + material, and the lights. Camera + scene-time keys are comp frames; node and
@@ -16,7 +17,7 @@ import { isCurvedPrimitive } from '../../core/scene3d/meshes';
 
 const ADDABLE: { kind: Scene3DPrimitiveKind | 'group'; label: string }[] = [
   { kind: 'box', label: 'Box' }, { kind: 'sphere', label: 'Sphere' }, { kind: 'cylinder', label: 'Cylinder' },
-  { kind: 'cone', label: 'Cone' }, { kind: 'capsule', label: 'Capsule' }, { kind: 'plane', label: 'Plane' }, { kind: 'group', label: 'Group' },
+  { kind: 'cone', label: 'Cone' }, { kind: 'capsule', label: 'Capsule' }, { kind: 'plane', label: 'Plane' }, { kind: 'rock', label: 'Rock' }, { kind: 'group', label: 'Group' },
 ];
 const SPEEDS = [0, 0.25, 0.5, 1, 2];
 
@@ -140,6 +141,8 @@ export function Scene3DInspector({ layer }: { layer: Scene3DLayer }) {
           Reset to real time
         </button>
       </div>
+
+      <Scene3DKitPanel layer={layer} sceneFrame={sceneFrame} selectedNode={sel} onSelectNode={setSelectedId} />
 
       <div className="border-b border-[#13182370] px-3 py-3">
         <SectionTitle>Nodes</SectionTitle>

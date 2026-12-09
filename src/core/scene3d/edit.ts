@@ -227,7 +227,22 @@ function applyMaterialSpec(owner: string, base: Scene3DMaterial, spec: Scene3DMa
 }
 
 function allIds(scene: Scene3D): Set<string> {
-  return new Set([...scene.nodes.map((n) => n.id), ...scene.lights.map((l) => l.id)]);
+  return new Set([...scene.nodes.map((n) => n.id), ...scene.lights.map((l) => l.id), ...(scene.emitters ?? []).map((e) => e.id)]);
+}
+
+/** B96: every id used in the scene (nodes, lights and emitters share one namespace). */
+export function scene3dIds(scene: Scene3D): Set<string> {
+  return allIds(scene);
+}
+
+/** B96: the first `<stem>-<n>` id not used in the scene. */
+export function freshScene3DId(scene: Scene3D, stem: string): string {
+  return freshId(scene, stem);
+}
+
+/** B96: a new id (letters / digits / _ / -, a letter first) not used in the scene, or throws. */
+export function checkNewScene3DId(scene: Scene3D, id: unknown): string {
+  return checkNewId(scene, id);
 }
 
 function freshId(scene: Scene3D, stem: string): string {
@@ -371,7 +386,8 @@ export function updateScene3DNode(scene: Scene3D, nodeId: string, patch: Scene3D
   return { ...scene, nodes };
 }
 
-/** Remove a node and everything under it; point lights attached to a removed node are detached. */
+/** Remove a node and everything under it; point lights and emitters (B96) attached to a removed node are
+ *  detached (they stay, in world space). */
 export function removeScene3DNode(scene: Scene3D, nodeId: string): { scene: Scene3D; removed: string[] } {
   nodeIndex(scene, nodeId);
   const removed = subtreeIds(scene, nodeId);
@@ -382,7 +398,16 @@ export function removeScene3DNode(scene: Scene3D, nodeId: string): { scene: Scen
     delete detached.nodeId;
     return detached;
   });
-  return { scene: { ...scene, nodes: scene.nodes.filter((n) => !gone.has(n.id)), lights }, removed };
+  const next: Scene3D = { ...scene, nodes: scene.nodes.filter((n) => !gone.has(n.id)), lights };
+  if (scene.emitters) {
+    next.emitters = scene.emitters.map((e) => {
+      if (!e.nodeId || !gone.has(e.nodeId)) return e;
+      const detached = { ...e };
+      delete detached.nodeId;
+      return detached;
+    });
+  }
+  return { scene: next, removed };
 }
 
 function applyLightSpec(light: Scene3DLight, scene: Scene3D, spec: Scene3DLightSpec): Scene3DLight {

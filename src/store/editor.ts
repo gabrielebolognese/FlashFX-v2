@@ -46,6 +46,15 @@ import {
   type Scene3DNodeSpec, type Scene3DLightSpec, type Scene3DCameraSpec, type Scene3DSpeedSegment,
 } from '../core/scene3d/edit';
 import type { Scene3D } from '../core/scene3d/types';
+import {
+  addScene3DHumanoid as addSceneHumanoidOp, addScene3DRifle as addSceneRifleOp, setScene3DPose as setScenePoseOp,
+  addScene3DEmitter as addSceneEmitterOp, updateScene3DEmitter as updateSceneEmitterOp, removeScene3DEmitter as removeSceneEmitterOp,
+  addScene3DTriggers as addSceneTriggersOp,
+  type Scene3DHumanoidSpec, type Scene3DRifleSpec, type Scene3DPoseInput, type Scene3DPoseOptions, type Scene3DEmitterSpec,
+} from '../core/scene3d/kit/ops';
+import { isScene3DPreset, type Scene3DPreset } from '../core/scene3d/kit/templates';
+import { text3dShapesFromGlyphs, TEXT3D_FONT_PX } from '../core/scene3d/kit/text3d';
+import { SCENE3D_TEXT_MAX_CHARS } from '../core/scene3d/meshes';
 import { selectorKeyPath, withSelectorProperty } from '../core/textAnimatorPresets';
 import type { ClonerEffector } from '../cloner/types';
 import { evaluateVec2, evaluateNumber, buildPhysicsEvaluator } from '../core/interpolation';
@@ -597,7 +606,7 @@ interface EditorState {
   addBeamLayer: () => void;
   /** B94 - add a Scene3D layer (a real 3D scene: 'default' = ground + cube + three lights, 'empty' = lights +
    *  camera), centred on the comp for the default clip length. Returns the new layer id and selects it. */
-  addScene3DLayer: (options?: { preset?: 'default' | 'empty'; name?: string }) => string;
+  addScene3DLayer: (options?: { preset?: Scene3DPreset; name?: string }) => string;
   /** B94 - add a node (mesh or empty group / joint) to a Scene3D layer; returns the node id. One undo step. */
   addScene3DNode: (layerId: string, spec: Scene3DNodeSpec) => string;
   /** B94 - patch a Scene3D node (name, parent, mesh, material, static transform, smooth, visible). */
@@ -615,6 +624,27 @@ interface EditorState {
   /** B94 - scene speed from constant-speed segments ({ frame, speed } from that comp frame on; [] or null =
    *  real time). Rebuilds the scene-time curve; everything inside the scene follows, the camera does not. */
   setScene3DSpeed: (layerId: string, segments: Scene3DSpeedSegment[] | null) => void;
+  /** B96 - add a low-poly humanoid (jointed range shooter: plaid shirt, vest, ripped jeans, two-tone boots, ear
+   *  protection) to a Scene3D layer; returns its rig id (the root node id). One undo step. */
+  addScene3DHumanoid: (layerId: string, spec?: Scene3DHumanoidSpec) => string;
+  /** B96 - add a stylized rifle (optionally in a humanoid's right hand, with muzzle-flash + casing emitters);
+   *  returns its root node id. One undo step. */
+  addScene3DRifle: (layerId: string, spec?: Scene3DRifleSpec) => string;
+  /** B96 - pose a humanoid: a preset (rest / stand / aim / recoil, solved for the character + its rifle) or joint
+   *  angles; static, or keyed at options.frame (a SCENE frame). Returns whether the hands reached the rifle. */
+  setScene3DPose: (layerId: string, rigId: string, pose: Scene3DPoseInput, options?: Scene3DPoseOptions) => { right: boolean; left: boolean } | null;
+  /** B96 - add a casings / debris / flash emitter; returns its id. One undo step. */
+  addScene3DEmitter: (layerId: string, spec: Scene3DEmitterSpec) => string;
+  /** B96 - patch an emitter (name, enabled, attachment, position, direction, triggers, seed, params). */
+  updateScene3DEmitter: (layerId: string, emitterId: string, patch: Scene3DEmitterSpec) => void;
+  /** B96 - remove an emitter. */
+  removeScene3DEmitter: (layerId: string, emitterId: string) => void;
+  /** B96 - fire emitters at scene frames (default: every emitter). One undo step. */
+  addScene3DTriggers: (layerId: string, frames: number[], emitterIds?: string[]) => void;
+  /** B96 - add extruded 3D text (outlines baked from a bundled font, async); returns the node id. */
+  addScene3DText: (layerId: string, spec: Scene3DTextSpec) => Promise<string>;
+  /** B96 - change a 3D text node: re-bakes the outlines when text / font / weight / size change. */
+  updateScene3DText: (layerId: string, nodeId: string, patch: Scene3DTextSpec) => Promise<void>;
   /** M16 - add a Cloner. Clones the single selected eligible layer, or a placeholder circle. */
   addCloner: () => void;
   /** M16 - wrap the active selected layer as a Cloner's source. */
@@ -1452,6 +1482,44 @@ function executeTrim(
 
 function exec(cmd: Command) {
   useHistoryStore.getState().execute(cmd);
+}
+
+/** B96: what editor.addScene3DText / updateScene3DText accept. */
+export interface Scene3DTextSpec extends Omit<Scene3DNodeSpec, 'mesh'> {
+  text?: string;
+  /** A bundled font family (default Bebas Neue). */
+  font?: string;
+  weight?: number;
+  /** Em size, scene units (default 1). */
+  size?: number;
+  depth?: number;
+  chamfer?: number;
+}
+
+/** B96: the plain node fields of a 3D text spec (everything but the text / font / mesh params). */
+function scene3dTextNodeFields(s: Scene3DTextSpec): Scene3DNodeSpec {
+  const out: Scene3DNodeSpec = {};
+  if (s.id !== undefined) out.id = s.id;
+  if (s.name !== undefined) out.name = s.name;
+  if (s.parentId !== undefined) out.parentId = s.parentId;
+  if (s.material !== undefined) out.material = s.material;
+  if (s.position !== undefined) out.position = s.position;
+  if (s.rotation !== undefined) out.rotation = s.rotation;
+  if (s.scale !== undefined) out.scale = s.scale;
+  if (s.visible !== undefined) out.visible = s.visible;
+  return out;
+}
+
+/** B96: bake text outlines from a bundled font into a text3d mesh source (async: the font loads). */
+async function bakeScene3DText(text: string, font: string, weight: number, size: number, depth: number, chamfer: number): Promise<Record<string, unknown>> {
+  if (typeof text !== 'string' || !text.trim()) throw new Error('text must be a non-empty string');
+  if (text.length > SCENE3D_TEXT_MAX_CHARS) throw new Error(`text takes at most ${SCENE3D_TEXT_MAX_CHARS} characters`);
+  if (!canOutlineFont(font)) throw new Error(`3D text needs a bundled font with outlines: "${font}" is not one (try "Bebas Neue", "Oswald", "Inter", "Montserrat")`);
+  const glyphs = await outlineText({ text, fontFamily: font, fontWeight: weight, fontSize: TEXT3D_FONT_PX, lineHeight: 1.1, letterSpacing: 0, textAlign: 'center' });
+  if (!glyphs) throw new Error(`the font "${font}" could not be loaded for 3D text`);
+  const { shapes } = text3dShapesFromGlyphs(glyphs, size);
+  if (shapes.length === 0) throw new Error('the text has no visible glyphs to extrude');
+  return { kind: 'text3d', text, font, weight, size, depth, chamfer, shapes };
 }
 
 /** B94: run a pure Scene3D edit on one scene3d layer as a single undoable command. `fn` throws on a bad request
@@ -2834,7 +2902,8 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     const { composition, selection } = get();
     const oldComp = composition;
     const oldSel = selection;
-    const preset = options?.preset === 'empty' ? 'empty' : 'default';
+    if (options?.preset !== undefined && !isScene3DPreset(options.preset)) throw new Error('preset must be one of default, empty, shooter, impact');
+    const preset: Scene3DPreset = options?.preset ?? 'default';
     const count = composition.layers.filter((l) => l.type === 'scene3d').length;
     const name = typeof options?.name === 'string' && options.name.trim() ? options.name.trim() : count === 0 ? '3D Scene' : `3D Scene ${count + 1}`;
     const layer = createScene3DLayer(name, composition.settings.width, composition.settings.height, defaultClipFrames(composition), preset);
@@ -2903,6 +2972,102 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       else delete next.time;
       return next;
     });
+  },
+
+  addScene3DHumanoid: (layerId, spec) => {
+    let rigId = '';
+    commitScene3D(layerId, 'Add 3D Humanoid', (scene) => {
+      const res = addSceneHumanoidOp(scene, spec ?? {});
+      rigId = res.rigId;
+      return res.scene;
+    });
+    return rigId;
+  },
+
+  addScene3DRifle: (layerId, spec) => {
+    let rifleId = '';
+    commitScene3D(layerId, 'Add 3D Rifle', (scene) => {
+      const res = addSceneRifleOp(scene, spec ?? {});
+      rifleId = res.rifleId;
+      return res.scene;
+    });
+    return rifleId;
+  },
+
+  setScene3DPose: (layerId, rigId, pose, options) => {
+    let reached: { right: boolean; left: boolean } | null = null;
+    commitScene3D(layerId, 'Pose 3D Humanoid', (scene) => {
+      const res = setScenePoseOp(scene, rigId, pose, options ?? {});
+      reached = res.report ? { ...res.report.reached } : null;
+      return res.scene;
+    });
+    return reached;
+  },
+
+  addScene3DEmitter: (layerId, spec) => {
+    let emitterId = '';
+    commitScene3D(layerId, 'Add 3D Emitter', (scene) => {
+      const res = addSceneEmitterOp(scene, spec);
+      emitterId = res.emitterId;
+      return res.scene;
+    });
+    return emitterId;
+  },
+
+  updateScene3DEmitter: (layerId, emitterId, patch) => {
+    commitScene3D(layerId, 'Edit 3D Emitter', (scene) => updateSceneEmitterOp(scene, emitterId, patch ?? {}));
+  },
+
+  removeScene3DEmitter: (layerId, emitterId) => {
+    commitScene3D(layerId, 'Remove 3D Emitter', (scene) => removeSceneEmitterOp(scene, emitterId));
+  },
+
+  addScene3DTriggers: (layerId, frames, emitterIds) => {
+    commitScene3D(layerId, 'Fire 3D Emitters', (scene) => addSceneTriggersOp(scene, frames, emitterIds));
+  },
+
+  addScene3DText: async (layerId, spec) => {
+    const s = spec ?? {};
+    const layer = get().composition.layers.find((l) => l.id === layerId);
+    if (!layer || layer.type !== 'scene3d') throw new Error(`layer "${layerId}" is not a 3D scene layer`);
+    const num = (v: unknown, label: string, def: number, lo: number, hi: number) => {
+      if (v === undefined) return def;
+      if (typeof v !== 'number' || !Number.isFinite(v)) throw new Error(`${label} must be a finite number`);
+      return Math.min(hi, Math.max(lo, v));
+    };
+    const size = num(s.size, 'size', 1, 1e-3, 1e4);
+    const mesh = await bakeScene3DText(s.text ?? '', typeof s.font === 'string' && s.font.trim() ? s.font.trim() : 'Bebas Neue', Math.round(num(s.weight, 'weight', 400, 100, 900)), size, num(s.depth, 'depth', 0.25 * size, 1e-4, 1e4), num(s.chamfer, 'chamfer', 0, 0, 1e4));
+    let nodeId = '';
+    const nodeSpec = scene3dTextNodeFields(s);
+    commitScene3D(layerId, 'Add 3D Text', (scene) => {
+      const res = addSceneNodeOp(scene, { ...nodeSpec, name: nodeSpec.name ?? (s.text ?? '').trim().slice(0, 40), mesh, material: nodeSpec.material ?? { baseColor: '#d9a521' } });
+      nodeId = res.nodeId;
+      return res.scene;
+    });
+    return nodeId;
+  },
+
+  updateScene3DText: async (layerId, nodeId, patch) => {
+    const p = patch ?? {};
+    const layer = get().composition.layers.find((l) => l.id === layerId);
+    if (!layer || layer.type !== 'scene3d') throw new Error(`layer "${layerId}" is not a 3D scene layer`);
+    const node = layer.scene3d.nodes.find((n) => n.id === nodeId);
+    if (!node || node.mesh?.kind !== 'text3d') throw new Error(`node "${nodeId}" is not a 3D text node (editor.addScene3DText adds one)`);
+    const cur = node.mesh;
+    const num = (v: unknown, label: string, def: number, lo: number, hi: number) => {
+      if (v === undefined) return def;
+      if (typeof v !== 'number' || !Number.isFinite(v)) throw new Error(`${label} must be a finite number`);
+      return Math.min(hi, Math.max(lo, v));
+    };
+    const text = p.text ?? cur.text;
+    const font = typeof p.font === 'string' && p.font.trim() ? p.font.trim() : cur.font;
+    const weight = Math.round(num(p.weight, 'weight', cur.weight, 100, 900));
+    const size = num(p.size, 'size', cur.size, 1e-3, 1e4);
+    const depth = num(p.depth, 'depth', cur.depth, 1e-4, 1e4);
+    const chamfer = num(p.chamfer, 'chamfer', cur.chamfer, 0, 1e4);
+    const rebake = text !== cur.text || font !== cur.font || weight !== cur.weight || size !== cur.size;
+    const mesh = rebake ? await bakeScene3DText(text, font, weight, size, depth, chamfer) : { depth, chamfer };
+    commitScene3D(layerId, 'Edit 3D Text', (scene) => updateSceneNodeOp(scene, nodeId, { ...scene3dTextNodeFields(p), mesh }));
   },
 
   addCloner: () => {

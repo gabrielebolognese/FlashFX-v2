@@ -453,6 +453,17 @@ Never leave real motion on linear (the default for `addKeyframe`), except progre
   transparent frame placed like footage): `editor.setBlendMode`, `agent.applyLayerEffects` (direct), filters, masks
   (`editor.addMask`), `editor.setCornerPin`, track mattes, Glow and layer motion blur all work on it; check it with `render_frame`. Recipe `scene3d-turntable`
   (hero object, footage-style key + rim, eased camera orbit). Details: `docs/IMPACT-TOOLKIT.md`.
+- **3D content kit (B96).** `editor.addScene3DLayer { options: { preset: "shooter" | "impact" } }` = ready scenes.
+  `editor.addScene3DHumanoid { layerId, spec?: { id, position, rotationY (90 faces +X), height, build, colors, pose } }`
+  (a jointed low-poly range shooter, joints `<rigId>-pelvis` ... `-wristR`), `editor.addScene3DRifle { spec: {
+  attachTo: rigId } }` (in the right hand, + emitters `<rifleId>-flash` / `-casings`), `editor.setScene3DPose { rigId,
+  pose: "rest" | "stand" | "aim" | "recoil" | { joints: { elbowR: [x, y, z] } }, options?: { frame (SCENE frame), ease } }`
+  (aim / recoil solved per character by two-bone IK onto the rifle; key aim on the shot frame, recoil 2 frames later,
+  aim again ~8 frames after). Emitters `editor.addScene3DEmitter { spec: { kind: casings | debris | flash, nodeId?,
+  position, direction, triggers, params } }` + `editor.addScene3DTriggers { frames, emitterIds? }` (SCENE frames):
+  analytic, seeded, on the scene clock (slow motion slows them). `editor.addScene3DText { spec: { text, font: "Bebas
+  Neue", size, depth, chamfer } }` (async, outlines baked from the bundled font). Recipe `scene3d-shooter` (shots with
+  flash, casings, recoil and an impact, optional bullet-time slowmo). Details: `docs/IMPACT-TOOLKIT.md`.
 - **Effects on text and shapes (B57).** `agent.applyLayerEffects { layerId, effects: [{ effect, params? }], mode? }`
   puts an effect stack on any visual layer. A text / shape layer is first nested in a precomp
   (it stays editable inside: `editor.enterPrecomp { compositionId }`), and the stack runs on the precomp

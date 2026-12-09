@@ -479,3 +479,106 @@ comp background), and through the image bucket: transform, opacity, a mask and a
 bilinear sample of the unpinned frame, Add blend == the B90 twin,
 exposure filter, split tone == its twin, glow, layer motion blur, a scene inside a precomp, an empty scene drawing
 nothing; the real Inspector tabs on a scene layer and its Masks tab's Add mask button.
+
+## Scene3D content kit: humanoid + pose rig, rifle, casings, debris, muzzle flash, 3D text (B96)
+
+**What.** Ready-made content for the 3D scene layer, all built from the same nodes / materials / lights as the rest
+of the scene (so everything stays editable and keyframable) plus three procedural emitters:
+- **Low-poly humanoid** (`editor.addScene3DHumanoid`): a jointed range shooter: plaid shirt (the procedural plaid
+  pattern, so it sticks to the cloth as it moves), dark vest over a plaid front strip, jeans with lighter rip
+  patches on a thigh and a knee, two-tone boots (dark upper, tan sole + toe cap), ear-protection cups + band, low
+  hair and a nose so the facing reads. Parametric `height`, `build` (girth), `headScale`, every colour; vest / rips
+  / ear protection optional. 17 empty joint nodes carry the meshes: `<rigId>-pelvis`, `-spine`, `-chest`, `-neck`,
+  `-head`, `-shoulderL/R`, `-elbowL/R`, `-wristL/R`, `-hipL/R`, `-kneeL/R`, `-ankleL/R` (L = the character's left).
+  The character faces +Z in its own frame (`rotationY: 90` faces +X = screen right with the default camera).
+- **Pose rig** (`editor.setScene3DPose`): presets solved for THIS character and its rifle: `rest`, `stand`, `aim`
+  (the side-on bladed stance: hips 45 and chest 55 degrees toward the character's right, the head turned back onto
+  the line of the bore and tilted onto the stock, feet grounded on y = 0 (the solver bends a knee until both soles
+  are flat), the rifle butt in the right shoulder pocket aimed along the character's front, both arms by 3D
+  two-bone IK onto the pistol grip and the handguard) and `recoil` (aim with the muzzle risen 7 degrees, the butt
+  pushed back, a 3-degree lean). Or joint angles `{ joints: { elbowR: [x, y, z] }, pelvisY }`. Static, or keyed at a
+  SCENE frame (`options.frame`; every posed channel gets a key, angles unwrapped to turn the short way, any
+  setKeyframes ease). Joint keys are ordinary node keys (`scene3d.nodes.<rigId>-elbowR.transform.rotationX`).
+- **Stylized rifle** (`editor.addScene3DRifle`): deliberately low detail (extruded stock / pistol grip / magazine
+  side profiles, receiver + handguard boxes, barrel, muzzle brake, scope on two mounts or iron sights). `attachTo` a
+  humanoid puts it in the right hand with a natural pistol-grip hold, so every pose carries it. Socket nodes
+  `<rifleId>-grip`, `-support`, `-butt`, `-muzzle`, `-port`. By default it also gets two emitters (no triggers yet):
+  `<rifleId>-flash` on the muzzle and `<rifleId>-casings` on the ejection port.
+- **Emitters** (`editor.addScene3DEmitter`, fired with `editor.addScene3DTriggers`): pieces are computed in closed
+  form from each trigger at the SCENE clock (no simulation state, no Rapier), so scrubbing in any order, speed ramps,
+  freezes and reverse scene time all give the same frame, and render_frame == export. Seeded per (seed, trigger
+  frame, piece) with the house mulberry32, so adding a shot never changes another shot's pieces.
+  - `casings`: brass ejected along the direction inside a cone, tumbling end over end, ballistic arcs bouncing on
+    the ground plane (vertical speed x restitution, sliding x (1 - friction), tumble decaying) until a hop would rise
+    under ~2 mm, then lying FLAT on the ground (the tumble angle eases onto a multiple of 180 degrees over the last
+    hop). The socket's pose AT THE TRIGGER places each shot, so a moving rifle ejects from where it was.
+  - `debris`: low-poly rocks (three seeded rock meshes, sized and squashed per piece) thrown out of an impact point
+    and bouncing / settling the same way, plus soft camera-facing dust puffs that drift out with drag, rise a
+    little, grow and fade (the soft edge is a radial alpha fade: the only shader addition).
+  - `flash`: an emissive cone along the direction + `spikes` radiating cones (a star) at a seeded spin and length
+    per shot, shrinking and fading over `duration` scene frames, plus a point-light pulse that lights the shooter.
+- **Extruded 3D text** (`editor.addScene3DText`, async): the bundled font's glyph outlines (Bebas Neue by default;
+  Oswald 400 / 700 and the other bundled families) grouped into islands with their counters (O, A, R stay open, an
+  i keeps its dot) and BAKED into the node, so it resolves, saves and exports without the font. `size` = em size,
+  `depth`, optional 45-degree `chamfer` on both cap edges (validated per glyph: thin parts get a smaller one).
+- **Templates**: `editor.addScene3DLayer { options: { preset: "shooter" } }` (humanoid `shooter` aiming, rifle
+  `rifle` in hand with `rifle-flash` + `rifle-casings`, dusty ground, warm key + cool rim, the camera on the
+  shooter's right side) and `"impact"` (a `debris` emitter `impact` fired at scene frame 0 + three resting rocks,
+  seen low and close). New mesh kinds for your own nodes: `rock { radius, detail 0..2, seed, roughness }`.
+
+**Where.** Inspector > 3D Scene tab > **Kit**: + Humanoid, + Rifle (into the last humanoid's hand), + Emitter
+(casings / debris / flash), a text field + font + "+ Text"; per humanoid the Rest / Stand / Aim / Recoil buttons
+(tick "Key at playhead" to key them at the playhead's scene frame); per rifle "Shot at playhead" (its flash +
+casings); per emitter its main parameters, enable / remove, "Fire at playhead" and its trigger chips (click one to
+remove it). Selecting a 3D text node shows its text (Apply re-bakes), depth and chamfer. The node list's "+ Rock"
+adds a single rock.
+
+**Agent.** `editor.addScene3DHumanoid { layerId, spec?: { id, name, position, rotationY, height, build, headScale,
+colors, earProtection, vest, rips, pose } }` -> rig id; `editor.addScene3DRifle { layerId, spec?: { id, length,
+sight: "scope" | "iron", colors: { body, stock, metal }, attachTo, position, rotation, effects } }` -> rifle id;
+`editor.setScene3DPose { layerId, rigId, pose, options?: { frame, ease } }` -> `{ right, left }` (hands reached);
+`editor.addScene3DEmitter { layerId, spec: { kind, id, nodeId, position, direction, triggers, seed, params } }`,
+`editor.updateScene3DEmitter { layerId, emitterId, patch }` (params merged, unknown keys refused),
+`editor.removeScene3DEmitter`, `editor.addScene3DTriggers { layerId, frames, emitterIds? }`;
+`editor.addScene3DText { layerId, spec: { text, font, weight, size, depth, chamfer, ...node fields } }` -> node id,
+`editor.updateScene3DText { layerId, nodeId, patch }`. Feature `scene3d.kit`. Typical shot: key `aim` on the shot
+frame, `recoil` 2 frames later, `aim` again ~8 frames after; triggers on the flash + casings at the shot frame and on
+a debris emitter downrange a frame or two later. Recipe **`scene3d-shooter`** does exactly that for `shots` shots
+(optional impact, optional bullet-time `slowmo` from the first shot); returns `layerId`, `rigId`, `rifleId`.
+Emitter params (defaults): casings `count 1, speed 2.2, speedJitter 0.15, spread 12, spin 900, gravity 9.81,
+groundY 0, restitution 0.35, friction 0.4, size 0.06, color brass, lifetime 0` (0 = stay); debris adds `count 18,
+speed 3.2, spread 50, size 0.05` (rock radius), `dustCount 10, dustSize 0.35, dustGrowth 3, dustLifetime 1.6,
+dustColor, dustOpacity 0.55`; flash `size 0.32, duration 3, spikes 4, color, color2, intensity 2, lightIntensity
+2.5, lightRange 3, lightColor`.
+
+**Limits.**
+- A casing or rock touches the ground at its CENTRE (its ends can dip into the ground mid-bounce; at rest a casing
+  lies flat on it exactly). One flat ground plane per emitter (`groundY`); pieces do not collide with meshes or each
+  other.
+- No shadows (B95). The flash light is dropped when the scene already has 8 lights.
+- At most 16 emitters, 64 triggers each and 512 emitted pieces per frame (cut deterministically).
+- 3D text needs a bundled font with outlines (imported fonts are not outlined); at most 200 characters.
+- The pose solver reads the rig's joint offsets and the attached rifle's sockets; a hand that cannot reach (an odd
+  rifle length) straightens toward its target and `setScene3DPose` reports it (`{ right, left }`).
+- No motion blur from motion inside the scene (B95 limit): flashes and casings are sharp.
+
+**Proof.** Pure engine `src/core/scene3d/kit/` (humanoid.ts, rig3d.ts, rifle.ts, emitters.ts, text3d.ts, ops.ts,
+templates.ts), the rock / text3d builders in `meshes.ts`, the soft fade in `shading.ts` + the WGSL. `npm run
+verify:scene3d-kit` (25 checks): rig FK (grounded rest / stand, the aim pose with both hands on the rifle within
+1e-6, the bore along the character's front, the butt in the shoulder pocket, soles flat; recoil rise; other
+proportions; keyed poses short way; refusals), ballistics (hop heights x restitution^2, never below the ground,
+continuous at every contact, flat at rest), frame purity and trigger independence, scene-time scaling (0.5x at comp
+frame 2n == 1x at n; reverse), debris / dust / flash behaviour and the 8-light cap, caps, Bebas Neue "OAR" and Oswald
+"iB" text watertight with their counters (chamfered too), the rock mesh, soft-fade maths + packing, draw-list order,
+templates, edit rules, save / load + `.ffx` round trip and the sanitizer on corrupt emitters.
+`npm run gpu:scene3d-kit` (23 checks, local headless WebGPU): the mesh pass == the CPU twin on every interior pixel
+of the shooter template, a shot frame (flash + casings), casings in flight, an impact (rocks + dust), extruded "BOOM"
+baked in the page by the real `outlineText` from Bebas Neue, and soft dust alone (worst 1.79/255, 99th percentile at
+most 1.43/255; 897 partial-alpha dust pixels matched the soft fade); the flash is bright at the muzzle on its trigger
+frame and the frame is byte-identical to no flash after its duration; a casing close-up shows brass at its projected
+centre in flight and at rest; the O's counter is see-through, its ring solid; a 0.5x scene at comp frame 2n is
+byte-identical to the 1x scene at n; a second renderer and an out-of-order scrub are byte-identical; frames without
+a scene AND B95 scenes without kit pieces (default, transparent pane, the humanoid + rifle) are byte-identical to the
+pinned pre-batch renderer + mesh pass (`d32e4b0`); the Inspector Kit panel (+ Humanoid, Aim, + Rifle into the hand,
+Shot at playhead, + Text) and the new agent actions through the whitelist (bad kind / font refused). A 484-item impact
+(4 bursts of 64 rocks + 32 puffs) renders in about 25 ms per frame at 320 x 240, readback included.
