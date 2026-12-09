@@ -324,3 +324,104 @@ export at -1.02 dBFS; a synthetic clip with bursts at whole source seconds, trim
 exports every burst on the picture's time within 1 ms, and reversed plays them backwards on time; Extract Audio
 of the reversed clip keeps them on time with the clip muted; the `impact-sound` recipe places its four sounds
 around the hit).
+
+## Scene3D layer: a real 3D scene (B94 foundation)
+
+**What.** A layer that holds a real 3D scene: meshes in a parent hierarchy, materials, lights, an orbit camera and
+its own scene clock. The scene renders into a comp-sized frame that the layer places like an image (its ordinary
+transform, opacity, blend mode). **B94 is the foundation: the scene resolves every frame, saves, loads,
+round-trips through `.ffx`, animates and is fully agent-drivable, but it is NOT DRAWN yet.** The depth-buffered
+GPU mesh pass is B95; until then the renderer skips the layer (the rest of the frame is byte-identical with or
+without it, checked through the real app and `render_frame`).
+- **Coordinates.** Y-UP, right-handed, free scene units (think metres: the default cube is 1.2): +X right, +Y up,
+  +Z toward the default camera. This is the opposite of the comp's 2D space (y-down pixels); the two never mix:
+  the scene projects through its own camera (WebGPU NDC is y-up too, so world up lands at the top of the frame).
+- **Meshes** (every primitive centred on its node origin, the plane lying in y = 0 facing up):
+  | kind | params (defaults) |
+  |---|---|
+  | box | width 1, height 1, depth 1 |
+  | sphere | radius 0.5, segments 16, rings 10 (latitude bands) |
+  | cylinder | radiusTop 0.5, radiusBottom 0.5, height 1, segments 16 (a radius of 0 makes a cone) |
+  | cone | radius 0.5, height 1, segments 16 (apex up) |
+  | capsule | radius 0.3, length 0.8 (straight part; total = length + 2 r), segments 16, rings 4 per cap |
+  | plane | width 10, depth 10 (single-sided ground; the only open mesh) |
+  | extrude | points [[x, y], ...] (+ holes), depth 0.3: a polygon in XY extruded along Z, caps facing the camera |
+
+  Curved primitives are flat-shaded low-poly facets by default (`smooth: true` for smooth normals). Meshes are
+  built once per source and cached (byte-identical on rebuild). Every closed mesh is watertight with outward
+  counter-clockwise faces; polygons are validated (no self-crossing, holes inside, collinear points dropped).
+- **Materials**: base colour, an optional procedural pattern in the mesh's own (object) space so it sticks to the
+  mesh: `check` (3D checker), `stripe` (bands along an axis), `plaid` (two band sets crossing; `color2` where they
+  cross); `shading` 0..1 (0 = flat unlit colour); emissive colour + intensity (keyframable: a muzzle-flash
+  pulse); opacity (keyframable; transparent meshes sort back to front).
+- **Lights** (at most 8): `ambient`; `directional` (key / fill, from azimuth / elevation); `rim` (only the grazing
+  edges seen from the camera light up: the silhouette outline; `power` = tightness); `point` (a bulb at `position`,
+  optionally attached to a node such as a muzzle, fading to 0 at `range`). Intensities keyframable. Default scene:
+  ambient 0.35 cool, a warm key from the upper right front (azimuth 40, elevation 50), a cool rim from behind
+  (azimuth 200, elevation 20). The shading model is defined in `src/core/scene3d/shading.ts` (the CPU reference B95
+  matches): `albedo x mix(1, ambient + key max(0, n.l) + rim (1 - n.v)^power + point falloff, shading) + emissive`.
+- **Orbit camera** (keys at COMP frames): target x / y / z, distance, azimuth (0 = camera on +Z looking toward
+  -Z, 90 = on +X), elevation (up, looking down), roll (positive turns the picture clockwise), fov (vertical,
+  1..170 degrees). Default: target (0, 0.6, 0), distance 6, azimuth 25, elevation 15, fov 35. The near / far
+  planes are fitted tightly around the visible meshes every frame (depth precision for B95's depth buffer).
+- **Scene time.** Everything inside the scene (nodes, lights, materials) runs on the scene clock: by default the
+  seconds since the layer's in-point (the animation moves with the clip, like a precomp), so node / light keys
+  are SCENE frames (frames since the clip start at 1x). A speed ramp or freeze remaps that clock for the whole
+  scene at once. The camera is the viewer, not part of the scene: it stays on comp time, so it keeps orbiting
+  through a freeze (bullet time).
+
+**Where.** Canvas toolbar > 3D Scene, or right-click the canvas / timeline > New 3D Scene. Inspector > 3D Scene
+tab: the orbit camera (stopwatch keys at the playhead), scene time (current time + speed buttons Freeze / 0.25x /
+0.5x / 1x / 2x from the playhead, Reset to real time), the node list (add box / sphere / cylinder / cone / capsule
+/ plane / group, hide, remove with children) and the selected node's transform + colour / shading / opacity /
+emissive (keys at the playhead's SCENE frame), the lights (on / off, colour, intensity). The layer's own
+Properties tab places the frame in the comp. A teal clip on its own track type.
+
+**Agent.** (`run_action`; every call one undo step, a bad request throws a readable error and changes nothing)
+- `editor.addScene3DLayer { options?: { preset?: "default" | "empty", name? } }` -> layer id. Default: node ids
+  `ground`, `cube`; light ids `ambient`, `key`, `rim`.
+- `editor.addScene3DNode { layerId, spec: { id?, name?, parentId?, mesh?: { kind, ...params }, material?: {
+  baseColor, pattern?, shading?, emissiveColor?, emissiveIntensity?, opacity? }, position?, rotation? (degrees, X
+  then Y then Z), scale? (number or [x, y, z]), smooth?, visible? } }` -> node id (default `<kind>-<n>`, a group
+  without a mesh: `group-<n>`). Colours: `"#rrggbb"` or `[r, g, b]` 0..1.
+- `editor.updateScene3DNode { layerId, nodeId, patch }` (mesh: same kind merges, another kind = its defaults +
+  the patch, null = make it a group; static transform values refuse on a keyed channel),
+  `editor.removeScene3DNode { layerId, nodeId }` (with its children; returns the removed ids).
+- `editor.addScene3DLight { layerId, spec: { kind, id?, color?, intensity?, azimuth?, elevation?, power?,
+  position?, nodeId?, range? } }`, `editor.updateScene3DLight { layerId, lightId, patch }`,
+  `editor.removeScene3DLight { layerId, lightId }`.
+- `editor.setScene3DCamera { layerId, patch: { target?, distance?, azimuth?, elevation?, roll?, fov? } }`.
+- `editor.setScene3DSpeed { layerId, segments: [{ frame, speed }] | null }`: each speed (1 real time, 0.25
+  quarter, 0 freeze, negative backwards) holds from its comp frame until the next; before the first the scene runs
+  at 1x. Builds the scene-time curve with exact linear keys; null / [] = real time.
+- Keys: `editor.setKeyframes { layerId, propertyPath, keyframes }` with
+  - `scene3d.nodes.<nodeId>.transform.<positionX|positionY|positionZ|rotationX|rotationY|rotationZ|scale|scaleX|scaleY|scaleZ>`
+    (shorthand `scene3d.nodes.<nodeId>.rotationY`), `scene3d.nodes.<nodeId>.material.<opacity|emissiveIntensity>`
+    (shorthand `.opacity`), `scene3d.lights.<lightId>.intensity`: SCENE frames;
+  - `scene3d.camera.<targetX|targetY|targetZ|distance|azimuth|elevation|roll|fov>`: COMP frames;
+  - `scene3d.time`: COMP frames -> scene seconds (an eased ramp of your own; at least two keys).
+  `agent.getLayer` returns the whole scene JSON.
+
+**Limits.**
+- Not drawn until B95 (`render_frame`, the preview and `export_mp4` show nothing for the layer; everything else in
+  the frame is unchanged). Its masks / effects / blend modes apply once B95 composites it.
+- One orbit camera per scene; no free-fly camera, no camera parenting to a node yet.
+- Lights are evaluated in world space; no shadows (B95 scope: lambert key + fill + rim + ambient + point).
+- Planes are single-sided; extrude walls are flat-shaded (no bevel / chamfer: B96's 3D text adds that).
+- Kit generators (humanoid + pose rig, rifle, casings, extruded text, debris, muzzle flash) are B96.
+- At most 512 nodes and 8 lights per scene.
+
+**Proof.** Pure engine in `src/core/scene3d/` (types, meshes, camera, evaluate, shading, edit, sanitize):
+`npm run verify:scene3d-core` (26 checks: mat4 inverse / transpose / normal matrix; every primitive flat and
+smooth is watertight (each welded edge used once in each direction), wound counter-clockwise in agreement with
+its outward unit normals, free of degenerate triangles, with the analytic polyhedron volume (box, prism
+cylinders at 3 / 6 / 16 segments, cones, frustums, extrusions with holes = area x depth) and exact bounds;
+polygon validation; the mesh cache; hierarchy; orbit eye / basis / y-up projection / roll direction / fov scale;
+the tight near / far keeps every visible vertex in clip depth 0..1 and hugs the closest / farthest vertex within
+0.2 %; scene time (identity from the in-point, quarter speed, freeze, reverse; nodes + lights follow it, the
+camera does not); the real `resolveFrame`; scrambled-scrub frame purity; draw-list order / mvp / normal matrix /
+mirroring; lights; the reference shading; edit ops and key paths; save / load + the `.ffx` round trip (payload
+unchanged, idempotent, identical resolved frames); the sanitizer on corrupt input; moving the clip shifts only
+the comp-frame keys). In the real app over the MCP (local): every action through the agent whitelist, id-form
+keyframe paths, a frame with the scene layer byte-identical to the frame without it, and `export_project` ->
+`import_project` returning the identical scene.

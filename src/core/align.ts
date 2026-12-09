@@ -62,6 +62,10 @@ function getLayerSize(layer: Layer, frame: number): { w: number; h: number } | n
   if (layer.type === 'text') {
     return { w: 200, h: 40 };
   }
+  if (layer.type === 'scene3d') {
+    // B94: a 3D scene renders a full comp-sized frame (no card-sized box to align), so align / distribute skip it.
+    return null;
+  }
   if (layer.type === 'hbox' || layer.type === 'vbox' || layer.type === 'grid') {
     const ll = layer;
     const lp = ll.layoutParams;

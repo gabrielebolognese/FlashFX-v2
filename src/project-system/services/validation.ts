@@ -1,4 +1,5 @@
 import { sanitizeAnimProps } from '../../core/animProps';
+import { sanitizeScene3D } from '../../core/scene3d/sanitize';
 import type { EasingName } from '../../core/easings';
 import type {
   Composition,
@@ -844,6 +845,16 @@ function validateLayer(raw: unknown): Layer | null {
                 Array.isArray((t as Record<string, unknown>).tangent) && ((t as Record<string, unknown>).tangent as unknown[]).length === 3) }
             : {}),
         },
+      } as unknown as Layer;
+    }
+    case 'scene3d': {
+      // B94: a real 3D scene. The scene payload is rebuilt field by field (core/scene3d/sanitize.ts: ids,
+      // hierarchy, meshes, materials, lights, camera, time curve), so a corrupt or hand-edited scene can never
+      // crash resolve; without this case the layer would be silently stripped on load.
+      return {
+        ...baseFields,
+        type: 'scene3d',
+        scene3d: sanitizeScene3D(r.scene3d),
       } as unknown as Layer;
     }
     case 'beam': {

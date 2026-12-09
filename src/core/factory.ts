@@ -21,6 +21,7 @@ import type {
   BeamLayer,
   AdjustmentLayer,
   CameraLayer,
+  Scene3DLayer,
   LayoutParams,
   VideoPlaybackMode,
   ImageFilters,
@@ -44,6 +45,7 @@ import type {
   ShapeModifierType,
   ShapeRepeater,
 } from './types';
+import { createDefaultScene3D } from './scene3d/edit';
 
 let idCounter = 0;
 export function uid(): string {
@@ -167,6 +169,31 @@ export function createAdjustmentLayer(name: string, durationFrames: number): Adj
     outPoint: durationFrames,
     effects: [],
     effectsEnabled: true,
+  };
+}
+
+/** A Scene3D layer (B94): a real 3D scene rendered into a comp-sized frame, centred on the comp. 'default'
+ *  holds a ground plane + a cube under three lights; 'empty' only the lights and the orbit camera. */
+export function createScene3DLayer(
+  name: string,
+  compW: number,
+  compH: number,
+  durationFrames: number,
+  preset: 'default' | 'empty' = 'default',
+): Scene3DLayer {
+  return {
+    id: uid(),
+    type: 'scene3d',
+    name,
+    parentId: null,
+    trackId: null,
+    visible: true,
+    locked: false,
+    blendMode: 'normal',
+    transform: createTransform(compW / 2, compH / 2),
+    inPoint: 0,
+    outPoint: durationFrames,
+    scene3d: createDefaultScene3D(preset),
   };
 }
 

@@ -5,7 +5,7 @@ import { buildMaskReveal, type MaskRevealKind } from '../core/maskReveal';
 import { insertPointOnSegment, applyVertexType } from '../core/pathVertexOps';
 import { pathMaskFromComp } from '../core/maskPath';
 import type { TrackMatteMode } from '../core/trackMatte';
-import type { LayerEffect, RefineEdge, ImageLayer, AdjustmentLayer, PrecompLayer, VideoLayer, TextSpanStyle, BlendMode } from '../core/types';
+import type { LayerEffect, RefineEdge, ImageLayer, AdjustmentLayer, PrecompLayer, VideoLayer, TextSpanStyle, BlendMode, Scene3DLayer } from '../core/types';
 import { getEffectDefByType } from '../core/effects/effectRegistry';
 import { BLEND_MODES, BLENDABLE_LAYER_TYPES } from '../core/effects/blendModes';
 import { setBaseSpanStyle, styleTextRange as styleSpansRange, clearTextStyles as clearSpanStyles, wordRanges, type RunStylePatch } from '../core/textRuns';
@@ -13,7 +13,7 @@ import { clampRefineEdge } from '../core/refineEdge';
 import { cloneEffectStack } from '../core/effects/effectStack';
 import { autoSpatialTangents, segmentArcLength, framesFromCumLengths } from '../core/positionPath';
 import { splitDimensions, mergeDimensions } from '../core/separateDimensions';
-import { createComposition, createRectangleLayer, createCircleLayer, createStarLayer, createPolygonLayer, createDefaultPolygonVertices, createTextLayer, createDefaultTextContent, createVideoLayer, createImageLayer, createAudioLayer, createGroupLayer, createKeyframe, createBackgroundLayer, createMask, createParticleLayer, createAnimationItemLayer, createFieldSampledLayer, createGenerativePatternLayer, createCameraLayer, createAdjustmentLayer, createBeamLayer, createLottieIconLayer, createLayoutObjectLayer, createLayoutContainerLayer, createDefaultChildOverride, createProperty, createShapeModifier, createShapeRepeater, uid } from '../core/factory';
+import { createComposition, createRectangleLayer, createCircleLayer, createStarLayer, createPolygonLayer, createDefaultPolygonVertices, createTextLayer, createDefaultTextContent, createVideoLayer, createImageLayer, createAudioLayer, createGroupLayer, createKeyframe, createBackgroundLayer, createMask, createParticleLayer, createAnimationItemLayer, createFieldSampledLayer, createGenerativePatternLayer, createCameraLayer, createAdjustmentLayer, createBeamLayer, createScene3DLayer, createLottieIconLayer, createLayoutObjectLayer, createLayoutContainerLayer, createDefaultChildOverride, createProperty, createShapeModifier, createShapeRepeater, uid } from '../core/factory';
 import { outlineText, canOutlineFont } from '../text/outlineText';
 import { computeBatchNames, type RenamePattern } from '../core/batchRename';
 import { detachStyleValue, type SharedStyle } from '../core/styles';
@@ -39,6 +39,13 @@ import { getTemplate as getAnimationTemplate, ANIMATION_TEMPLATES } from '../ani
 import { instantiateTemplate as instantiateAnimationTemplate } from '../animation-templates/instantiate';
 import { getLayerRect } from '../core/snap/bbox';
 import { createDefaultCloner, createEffector } from '../cloner/factory';
+import {
+  addScene3DNode as addSceneNodeOp, updateScene3DNode as updateSceneNodeOp, removeScene3DNode as removeSceneNodeOp,
+  addScene3DLight as addSceneLightOp, updateScene3DLight as updateSceneLightOp, removeScene3DLight as removeSceneLightOp,
+  setScene3DCamera as setSceneCameraOp, sceneTimeFromSpeed, canonicalScene3DPath, prepareScene3DKeyPath,
+  type Scene3DNodeSpec, type Scene3DLightSpec, type Scene3DCameraSpec, type Scene3DSpeedSegment,
+} from '../core/scene3d/edit';
+import type { Scene3D } from '../core/scene3d/types';
 import { selectorKeyPath, withSelectorProperty } from '../core/textAnimatorPresets';
 import type { ClonerEffector } from '../cloner/types';
 import { evaluateVec2, evaluateNumber, buildPhysicsEvaluator } from '../core/interpolation';
@@ -199,6 +206,16 @@ export interface AddShapeOptions {
  * the path names no animatable property.
  */
 function ensureKeyframeProperty(layer: Layer, propertyPath: string): { layer: Layer; path: string; prop: AnimatableProperty } | null {
+  // B94: scene3d node / light ids resolve to array indices, and the optional channels (scene time, per-axis
+  // scale) are created on first key.
+  if (layer.type === 'scene3d') {
+    const prep = prepareScene3DKeyPath(layer.scene3d, propertyPath);
+    if (prep) {
+      const updated = prep.scene === layer.scene3d ? layer : ({ ...layer, scene3d: prep.scene } as Layer);
+      const found = deepGet(updated, prep.path) as AnimatableProperty | undefined;
+      return found && Array.isArray(found.keyframes) ? { layer: updated, path: prep.path, prop: found } : null;
+    }
+  }
   const path = canonicalKeyframePath(propertyPath);
   const found = deepGet(layer, path) as AnimatableProperty | undefined;
   if (found && Array.isArray(found.keyframes)) return { layer, path, prop: found };
@@ -240,7 +257,9 @@ function mapKeyframesByPath(
   const layers = composition.layers.map((layer) => {
     if (layer.id !== layerId) return layer;
     let updated = layer;
-    for (const [path, frames] of byPath) {
+    for (const [rawPath, frames] of byPath) {
+      // B94: scene3d node / light ids address array entries.
+      const path = updated.type === 'scene3d' ? canonicalScene3DPath(updated.scene3d, rawPath) : rawPath;
       const prop = deepGet(updated, path) as AnimatableProperty | undefined;
       if (!prop || !Array.isArray(prop.keyframes)) continue;
       updated = deepSet(updated, `${path}.keyframes`, fn(prop, frames)) as Layer;
@@ -575,6 +594,26 @@ interface EditorState {
   addCameraLayer: () => void;
   addAdjustmentLayer: () => void;
   addBeamLayer: () => void;
+  /** B94 - add a Scene3D layer (a real 3D scene: 'default' = ground + cube + three lights, 'empty' = lights +
+   *  camera), centred on the comp for the default clip length. Returns the new layer id and selects it. */
+  addScene3DLayer: (options?: { preset?: 'default' | 'empty'; name?: string }) => string;
+  /** B94 - add a node (mesh or empty group / joint) to a Scene3D layer; returns the node id. One undo step. */
+  addScene3DNode: (layerId: string, spec: Scene3DNodeSpec) => string;
+  /** B94 - patch a Scene3D node (name, parent, mesh, material, static transform, smooth, visible). */
+  updateScene3DNode: (layerId: string, nodeId: string, patch: Scene3DNodeSpec) => void;
+  /** B94 - remove a Scene3D node and its children; returns the removed ids. */
+  removeScene3DNode: (layerId: string, nodeId: string) => string[];
+  /** B94 - add a light (ambient / directional / rim / point) to a Scene3D layer; returns the light id. */
+  addScene3DLight: (layerId: string, spec: Scene3DLightSpec) => string;
+  /** B94 - patch a Scene3D light (colour, static intensity, direction, position, attachment, enabled). */
+  updateScene3DLight: (layerId: string, lightId: string, patch: Scene3DLightSpec) => void;
+  /** B94 - remove a Scene3D light. */
+  removeScene3DLight: (layerId: string, lightId: string) => void;
+  /** B94 - static orbit-camera values of a Scene3D layer (keyed channels: editor.setKeyframes). */
+  setScene3DCamera: (layerId: string, patch: Scene3DCameraSpec) => void;
+  /** B94 - scene speed from constant-speed segments ({ frame, speed } from that comp frame on; [] or null =
+   *  real time). Rebuilds the scene-time curve; everything inside the scene follows, the camera does not. */
+  setScene3DSpeed: (layerId: string, segments: Scene3DSpeedSegment[] | null) => void;
   /** M16 - add a Cloner. Clones the single selected eligible layer, or a placeholder circle. */
   addCloner: () => void;
   /** M16 - wrap the active selected layer as a Cloner's source. */
@@ -1016,6 +1055,7 @@ function layerTypeToTrackType(type: Layer['type']): TrackType {
     case 'precomp': return 'precomp';
     case 'camera': return 'camera';
     case 'adjustment': return 'adjustment';
+    case 'scene3d': return 'scene3d';
     default: return 'mixed';
   }
 }
@@ -1411,6 +1451,23 @@ function executeTrim(
 
 function exec(cmd: Command) {
   useHistoryStore.getState().execute(cmd);
+}
+
+/** B94: run a pure Scene3D edit on one scene3d layer as a single undoable command. `fn` throws on a bad request
+ *  (nothing is committed then). */
+function commitScene3D(layerId: string, label: string, fn: (scene: Scene3D, layer: Scene3DLayer) => Scene3D): void {
+  const { composition } = useEditorStore.getState();
+  const layer = composition.layers.find((l) => l.id === layerId);
+  if (!layer) throw new Error(`no layer with id "${layerId}"`);
+  if (layer.type !== 'scene3d') throw new Error(`layer "${layerId}" is a ${layer.type} layer, not a 3D scene (editor.addScene3DLayer returns one)`);
+  const scene = fn(layer.scene3d, layer);
+  const oldComp = composition;
+  const newComp = { ...composition, layers: composition.layers.map((l) => (l.id === layerId ? ({ ...layer, scene3d: scene } as Layer) : l)) };
+  exec({
+    label,
+    execute: () => { useEditorStore.setState({ composition: newComp }); },
+    undo: () => { useEditorStore.setState({ composition: oldComp }); },
+  });
 }
 
 // ─── Clipboard / duplication helpers ───
@@ -2768,6 +2825,82 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       label: 'Add Beam',
       execute: () => { set({ composition: newComp, selection: newSel }); },
       undo: () => { set({ composition: oldComp, selection: oldSel }); },
+    });
+  },
+
+  addScene3DLayer: (options) => {
+    // B94: a real 3D scene layer. Resolves + persists now; B95 draws it.
+    const { composition, selection } = get();
+    const oldComp = composition;
+    const oldSel = selection;
+    const preset = options?.preset === 'empty' ? 'empty' : 'default';
+    const count = composition.layers.filter((l) => l.type === 'scene3d').length;
+    const name = typeof options?.name === 'string' && options.name.trim() ? options.name.trim() : count === 0 ? '3D Scene' : `3D Scene ${count + 1}`;
+    const layer = createScene3DLayer(name, composition.settings.width, composition.settings.height, defaultClipFrames(composition), preset);
+    const newComp = settleComposition(ensureLayerHasTrack({ ...composition, layers: [...composition.layers, layer] }, layer));
+    const newSel: SelectionState = sel([layer.id], layer.id);
+    exec({
+      label: 'Add 3D Scene',
+      execute: () => { set({ composition: newComp, selection: newSel }); },
+      undo: () => { set({ composition: oldComp, selection: oldSel }); },
+    });
+    return layer.id;
+  },
+
+  addScene3DNode: (layerId, spec) => {
+    let nodeId = '';
+    commitScene3D(layerId, 'Add 3D Node', (scene) => {
+      const res = addSceneNodeOp(scene, spec ?? {});
+      nodeId = res.nodeId;
+      return res.scene;
+    });
+    return nodeId;
+  },
+
+  updateScene3DNode: (layerId, nodeId, patch) => {
+    commitScene3D(layerId, 'Edit 3D Node', (scene) => updateSceneNodeOp(scene, nodeId, patch ?? {}));
+  },
+
+  removeScene3DNode: (layerId, nodeId) => {
+    let removed: string[] = [];
+    commitScene3D(layerId, 'Remove 3D Node', (scene) => {
+      const res = removeSceneNodeOp(scene, nodeId);
+      removed = res.removed;
+      return res.scene;
+    });
+    return removed;
+  },
+
+  addScene3DLight: (layerId, spec) => {
+    let lightId = '';
+    commitScene3D(layerId, 'Add 3D Light', (scene) => {
+      const res = addSceneLightOp(scene, spec ?? {});
+      lightId = res.lightId;
+      return res.scene;
+    });
+    return lightId;
+  },
+
+  updateScene3DLight: (layerId, lightId, patch) => {
+    commitScene3D(layerId, 'Edit 3D Light', (scene) => updateSceneLightOp(scene, lightId, patch ?? {}));
+  },
+
+  removeScene3DLight: (layerId, lightId) => {
+    commitScene3D(layerId, 'Remove 3D Light', (scene) => removeSceneLightOp(scene, lightId));
+  },
+
+  setScene3DCamera: (layerId, patch) => {
+    commitScene3D(layerId, 'Edit 3D Camera', (scene) => setSceneCameraOp(scene, patch ?? {}));
+  },
+
+  setScene3DSpeed: (layerId, segments) => {
+    const fps = get().composition.settings.frameRate;
+    commitScene3D(layerId, 'Scene Speed', (scene, layer) => {
+      const time = sceneTimeFromSpeed(segments ?? [], layer.inPoint, layer.outPoint, fps);
+      const next: Scene3D = { ...scene };
+      if (time) next.time = time;
+      else delete next.time;
+      return next;
     });
   },
 
@@ -4602,6 +4735,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     if (!at && /^transform\.(positionZ|rotationX|rotationY)$/.test(propertyPath)) throw new Error(`"${propertyPath}" exists on 3D layers only: make it a 3D card first (editor.toggleLayer3D); a camera layer is optional (without one the default camera frames the comp 1:1)`);
     if (!at && propertyPath.startsWith('cornerPin.')) throw new Error(`"${propertyPath}" needs a corner pin: call editor.setCornerPin(layerId, { topLeft, topRight, bottomRight, bottomLeft }) first`);
     if (!at && propertyPath.startsWith('glass.')) throw new Error(`"${propertyPath}" needs a glass material: call editor.setShapeGlass(layerId, { blur }) on a shape layer first`);
+    if (!at && layer.type === 'scene3d') throw new Error(`"${propertyPath}" is not a keyframable channel of this 3D scene. Paths: scene3d.time (comp frames -> scene seconds), scene3d.camera.<targetX|targetY|targetZ|distance|azimuth|elevation|roll|fov> (comp frames), scene3d.nodes.<nodeId>.transform.<positionX..Z|rotationX..Z|scale|scaleX..Z> and .material.<opacity|emissiveIntensity>, scene3d.lights.<lightId>.intensity (scene frames)`);
     if (!at) throw new Error(`"${propertyPath}" is not an animatable property of this ${layer.type} layer (see agent.getLayer for its paths)`);
     const kfs = buildKeyframesFromSpecs(keyframes, { expected: valueShapeOf(at.prop), existing: at.prop.keyframes, merge: merge === true });
     const updated = deepSet(at.layer, `${at.path}.keyframes`, kfs) as Layer;

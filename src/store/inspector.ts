@@ -17,6 +17,7 @@ export type InspectorTab =
   | 'stagger'
   | 'fieldSampling'
   | 'cloner'
+  | 'scene3d'
   | 'animate'
   | 'code';
 

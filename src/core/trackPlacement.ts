@@ -239,16 +239,23 @@ export function pinClipToTime(
  * layer: every `keyframes` / `keyframesX` / `keyframesY` / `pathKeyframes` array of `{ frame }` objects,
  * including Time Remap. Frame fields of generators (a text counter's startFrame, recipe settings) are not
  * keyframes and stay put. Frames are not clamped, so the animation keeps its exact shape.
+ * B94: a scene3d layer's nodes and lights animate on SCENE time (counted from the in-point / its time curve),
+ * so they already travel with the clip and are left alone; its camera + time curve (comp frames) shift.
  */
 export function shiftLayerKeyframes<T>(layer: T, delta: number): T {
   if (!delta) return layer;
   const KEY_ARRAYS = new Set(['keyframes', 'keyframesX', 'keyframesY', 'pathKeyframes']);
-  const walk = (node: unknown): unknown => {
-    if (Array.isArray(node)) return node.map(walk);
+  const isScene3D = (layer as { type?: unknown }).type === 'scene3d';
+  const walk = (node: unknown, sceneRoot = false): unknown => {
+    if (Array.isArray(node)) return node.map((n) => walk(n));
     if (!node || typeof node !== 'object') return node;
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(node as Record<string, unknown>)) {
-      if (KEY_ARRAYS.has(k) && Array.isArray(v)) {
+      if (sceneRoot && (k === 'nodes' || k === 'lights')) {
+        out[k] = v;
+      } else if (isScene3D && node === layer && k === 'scene3d') {
+        out[k] = walk(v, true);
+      } else if (KEY_ARRAYS.has(k) && Array.isArray(v)) {
         out[k] = v.map((kf) => (kf && typeof kf === 'object' && typeof (kf as { frame?: unknown }).frame === 'number'
           ? walk({ ...(kf as object), frame: (kf as { frame: number }).frame + delta })
           : walk(kf)));

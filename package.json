@@ -42,6 +42,7 @@
     "verify:sfx-synth": "node scripts/verify-sfx-synth.mjs",
     "verify:limiter": "node scripts/verify-limiter.mjs",
     "verify:video-audio": "node scripts/verify-video-audio.mjs",
+    "verify:scene3d-core": "node scripts/verify-scene3d-core.mjs",
     "verify:glow-params": "node scripts/verify-glow-params.mjs",
     "verify:stylize-presets": "node scripts/verify-stylize-presets.mjs",
     "verify:glitch-presets": "node scripts/verify-glitch-presets.mjs",

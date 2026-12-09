@@ -69,6 +69,7 @@ function getClipColor(layer: Layer): string {
     case 'lottieIcon': return '#a78bfa';
     case 'camera': return '#eab308';
     case 'adjustment': return '#a855f7';
+    case 'scene3d': return '#14b8a6';
     case 'shape': {
       const shape = (layer as ShapeLayer).shape;
       switch (shape.type) {
@@ -103,6 +104,7 @@ function layerTypeToTrack(t: Layer['type']): Track['type'] {
     case 'lottieIcon': return 'lottieIcon';
     case 'camera': return 'camera';
     case 'adjustment': return 'adjustment';
+    case 'scene3d': return 'scene3d';
     default: return 'mixed';
   }
 }

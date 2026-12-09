@@ -31,6 +31,7 @@ import {
   Wand2,
   Video,
   Flame,
+  Box,
 } from 'lucide-react';
 
 type ToolAction =
@@ -38,7 +39,7 @@ type ToolAction =
   | { kind: 'shape'; shape: ShapeToolType }
   | { kind: 'vector'; tool: VectorToolType }
   | { kind: 'texttool' }
-  | { kind: 'instant'; action: 'addText' | 'importVideo' | 'importImage' | 'addParticle' | 'addAnimationItem' | 'addFieldSampled' | 'addPattern' | 'addLightLeak' | 'addCloner' | 'addCamera' | 'addAdjustment' | 'addHBox' | 'addVBox' | 'addGrid' | 'addLayoutContainer' }
+  | { kind: 'instant'; action: 'addText' | 'importVideo' | 'importImage' | 'addParticle' | 'addAnimationItem' | 'addFieldSampled' | 'addPattern' | 'addLightLeak' | 'addCloner' | 'addCamera' | 'addScene3D' | 'addAdjustment' | 'addHBox' | 'addVBox' | 'addGrid' | 'addLayoutContainer' }
   | { kind: 'placeholder' };
 
 interface ToolDef {
@@ -72,6 +73,7 @@ const TOOLS: ToolDef[] = [
   { icon: Flame, label: 'Light Leak', action: { kind: 'instant', action: 'addLightLeak' }, group: 'advanced' },
   { icon: Boxes, label: 'Cloner', action: { kind: 'instant', action: 'addCloner' }, group: 'advanced' },
   { icon: Video, label: 'Camera (3D)', action: { kind: 'instant', action: 'addCamera' }, group: 'advanced' },
+  { icon: Box, label: '3D Scene', action: { kind: 'instant', action: 'addScene3D' }, group: 'advanced' },
   { icon: Wand2, label: 'Adjustment Layer', action: { kind: 'instant', action: 'addAdjustment' }, group: 'advanced' },
   { icon: Columns3, label: 'HBox', action: { kind: 'instant', action: 'addHBox' }, group: 'layout' },
   { icon: Rows3, label: 'VBox', action: { kind: 'instant', action: 'addVBox' }, group: 'layout' },
@@ -89,6 +91,7 @@ export function CanvasToolbar() {
   const addCloner = useEditorStore((s) => s.addCloner);
   const addCameraLayer = useEditorStore((s) => s.addCameraLayer);
   const addAdjustmentLayer = useEditorStore((s) => s.addAdjustmentLayer);
+  const addScene3DLayer = useEditorStore((s) => s.addScene3DLayer);
   const addAnimationItem = useEditorStore((s) => s.addAnimationItem);
   const addLayoutObject = useEditorStore((s) => s.addLayoutObject);
   const addLayoutContainer = useEditorStore((s) => s.addLayoutContainer);
@@ -141,6 +144,7 @@ export function CanvasToolbar() {
         else if (tool.action.action === 'addCloner') addCloner();
         else if (tool.action.action === 'addCamera') { if (requirePro('3d')) addCameraLayer(); }
         else if (tool.action.action === 'addAdjustment') addAdjustmentLayer();
+        else if (tool.action.action === 'addScene3D') { if (requirePro('3d')) addScene3DLayer(); }
         else if (tool.action.action === 'addHBox') addLayoutObject('hbox');
         else if (tool.action.action === 'addVBox') addLayoutObject('vbox');
         else if (tool.action.action === 'addGrid') addLayoutObject('grid');

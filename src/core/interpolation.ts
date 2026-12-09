@@ -62,6 +62,7 @@ import { defaultCamera, cameraFromParams, localModelMatrix, composeWorldMatrix, 
 import { resolveStyleColor, type StyleLookup } from './styles';
 import type { PrecompLayer, BeamLayer, ResolvedEffect } from './types';
 import { straightBeam, lightningPath } from './beam/beamGeometry';
+import { evaluateScene3D } from './scene3d/evaluate';
 import { resolveDominantColor, resolveShapeFill, resolveShapePattern, hexToVec4 } from './material';
 import { getMotionBlur } from './layerSwitches';
 import { evaluateBinding as evaluateProceduralBinding } from '../procedural/engine';
@@ -2040,6 +2041,35 @@ export function resolveFrame(composition: Composition, frame: number, ctx?: Reso
             glowFalloff: beam.glowFalloff,
           },
           layerType: 'beam',
+        });
+      } else if (layer.type === 'scene3d') {
+        // Scene3D (B94): evaluate the scene for this frame (scene clock from the layer's in-point or its time
+        // curve, node world matrices, lights, the orbit camera with a tight near / far, the draw list over
+        // cached meshes). Node / light keys read through evaluateNumber at the SCENE frame, the camera at the
+        // comp frame. B95 renders it into a comp-sized texture composited like an image; until then the
+        // renderer skips the layer (byte-identical frames).
+        const scene3d = evaluateScene3D({
+          scene: layer.scene3d,
+          frame,
+          inPoint: layer.inPoint,
+          fps: settings.frameRate,
+          width: settings.width,
+          height: settings.height,
+          evalNumber: (p, f) => evaluateNumber(p, f),
+        });
+        resolvedLayers.push({
+          id: layer.id,
+          visible: true,
+          blendMode: layer.blendMode,
+          transform: worldTransform,
+          mask: resolveMask(layer.masks, frame),
+          masks: resolveMasks(layer.masks, frame),
+          motionBlur,
+          shadow,
+          glow,
+          blur,
+          scene3d,
+          layerType: 'scene3d',
         });
       } else if (layer.type === 'adjustment') {
         // Adjustment layer (B11b): draws nothing itself - it carries its resolved effect stack + basic

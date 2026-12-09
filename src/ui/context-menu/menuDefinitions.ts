@@ -8,7 +8,7 @@ import {
   FastForward, Rewind, Tag, Palette, Settings, Wand2, ScanLine, Feather, AudioLines, Database,
   Waves, Activity, Gauge, Ungroup, Group, MousePointer, Columns3, Rows3,
   Zap, ArrowLeftToLine, ArrowRightToLine, Container, Download,
-  Combine, Diff, SquareStack, Blend, Captions, Spline,
+  Combine, Diff, SquareStack, Blend, Captions, Spline, Box,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import type { MenuEntry } from './types';
@@ -201,6 +201,7 @@ export function buildCanvasMenu(): MenuEntry[] {
         item('new-container', 'New Layout Container', () => editor.addLayoutContainer(), Container),
         item('new-adjustment', 'New Adjustment Layer', () => editor.addAdjustmentLayer(), Wand2),
         item('new-beam', 'New Beam / Lightning', () => editor.addBeamLayer(), Zap),
+        item('new-scene3d', 'New 3D Scene', () => { if (requirePro('3d')) editor.addScene3DLayer(); }, Box),
         item('new-group', 'New Group', () => editor.createGroup(), Folder),
       ],
     },
@@ -261,6 +262,7 @@ export function buildTimelineEmptyMenu(): MenuEntry[] {
         item('new-text-layer', 'New Text Layer', () => editor.addText(), Type),
         item('new-adjustment-layer', 'New Adjustment Layer', () => editor.addAdjustmentLayer(), Wand2),
         item('new-beam-layer', 'New Beam / Lightning', () => editor.addBeamLayer(), Zap),
+        item('new-scene3d-layer', 'New 3D Scene', () => { if (requirePro('3d')) editor.addScene3DLayer(); }, Box),
         item('new-audio-track', 'New Audio Track', () => editor.addTrack('audio'), Music),
         item('new-group-track', 'New Group Track', () => editor.addTrack('group'), Folder),
       ],

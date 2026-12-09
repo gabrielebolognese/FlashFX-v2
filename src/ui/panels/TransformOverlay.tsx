@@ -218,6 +218,11 @@ function getLayerWorldBounds(layer: Layer, layers: Layer[], currentFrame: number
   } else if (layer.type === 'particle' || layer.type === 'animationItem') {
     w = compW || 400;
     h = compH || 400;
+  } else if (layer.type === 'scene3d') {
+    // B94: the scene renders into a comp-sized frame placed like an image (scaled by the layer transform).
+    const s = evaluateProperty(layer.transform.scale, currentFrame) as Vec2;
+    w = (compW || 400) * Math.abs(s[0]);
+    h = (compH || 400) * Math.abs(s[1]);
   } else if (layer.type === 'hbox' || layer.type === 'vbox' || layer.type === 'grid') {
     const layoutLayer = layer as LayoutObjectLayer;
     const lp = layoutLayer.layoutParams;

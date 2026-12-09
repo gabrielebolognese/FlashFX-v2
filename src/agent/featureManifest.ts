@@ -98,6 +98,7 @@ export type FeatureArea =
   | 'adjustment'
   | 'precomp'
   | 'camera-2.5d'
+  | 'scene3d'
   | 'captions'
   | 'media'
   | 'audio'
@@ -621,6 +622,34 @@ export const AGENT_ACTIONS: readonly AgentActionSpec[] = [
   { id: 'editor.addBeamLayer', store: 'editor', method: 'addBeamLayer', undoable: true, params: [], returns: 'new layer id (activeLayerId)',
     description: 'Add a light beam / laser layer.' },
 
+  // ----- Scene3D (B94: real 3D scene layer; resolves + persists, drawn by B95) -----
+  { id: 'editor.addScene3DLayer', store: 'editor', method: 'addScene3DLayer', undoable: true, returns: 'the new layer id',
+    description: 'Add a 3D scene layer (B94): a REAL 3D scene (meshes in a parent hierarchy, lights, an orbit camera, its own scene clock) rendered into a comp-sized frame placed like an image (its ordinary transform / opacity / blend). preset "default" = a grey 10 x 10 ground plane (id ground) + a 1.2 gold cube (id cube) lit by ambient / key / rim lights (ids ambient, key, rim); "empty" = the three lights + the camera only. The scene is y-UP in scene units (think metres), right-handed, +Z toward the default camera. NOT DRAWN YET: the GPU mesh pass is B95; until then the layer resolves, saves and animates but renders nothing (render_frame shows the layers around it).',
+    params: [{ name: 'options', type: '{ preset?: "default" | "empty"; name?: string }', optional: true }] },
+  { id: 'editor.addScene3DNode', store: 'editor', method: 'addScene3DNode', undoable: true, returns: 'the node id',
+    description: 'Add a node to a 3D scene (B94). mesh = { kind, ...params } with kinds box { width, height, depth } / sphere { radius, segments, rings } / cylinder { radiusTop, radiusBottom, height, segments } / cone { radius, height, segments } / capsule { radius, length, segments, rings per cap } / plane { width, depth } (flat ground in y = 0 facing up) / extrude { points: [[x, y], ...], holes?, depth } (a polygon in XY extruded along Z, caps facing the camera); missing params use defaults (box 1 x 1 x 1, sphere r 0.5 16 x 10, ...). No mesh = an empty group / joint that only transforms its children. Every primitive is centred on its node origin (plane: in y = 0). position [x, y, z], rotation [x, y, z] degrees (applied X then Y then Z; Y = turn about the vertical), scale number or [x, y, z]. material { baseColor "#hex" | [r, g, b] 0..1, pattern { kind check | plaid | stripe, color, color2?, scale (period, units), axis?, width? } (object space: it sticks to the mesh), shading 0..1 (0 = flat unlit colour), emissiveColor, emissiveIntensity, opacity }. smooth true = smooth normals on curved primitives (default flat low-poly facets). parentId nests it (world = parent x local). id: optional, a letter first then letters / digits / _ / - (default "<kind>-<n>"). Keyframe channels with editor.setKeyframes path "scene3d.nodes.<nodeId>.transform.<positionX|positionY|positionZ|rotationX|rotationY|rotationZ|scale|scaleX|scaleY|scaleZ>" or ".material.<opacity|emissiveIntensity>" (SCENE frames: frames since the clip start at 1x, through the scene clock).',
+    params: [LAYER_ID, { name: 'spec', type: '{ id?: string; name?: string; parentId?: string | null; mesh?: { kind: "box" | "sphere" | "cylinder" | "cone" | "capsule" | "plane" | "extrude"; [param: string]: unknown }; material?: { baseColor?: string | number[]; pattern?: object | null; shading?: number; emissiveColor?: string | number[]; emissiveIntensity?: number; opacity?: number }; position?: [number, number, number]; rotation?: [number, number, number]; scale?: number | [number, number, number]; smooth?: boolean; visible?: boolean }' }] },
+  { id: 'editor.updateScene3DNode', store: 'editor', method: 'updateScene3DNode', undoable: true,
+    description: 'Patch a 3D scene node (B94): name, parentId (null = root; never one of its own children), mesh (same kind = merge params, another kind = that kind\'s defaults + the patch, null = make it an empty group), material (merged), position / rotation / scale (static values; a keyed channel refuses: edit its keys with editor.setKeyframes), smooth, visible (false hides it and its children). One undo step; an invalid patch changes nothing and throws.',
+    params: [LAYER_ID, { name: 'nodeId', type: 'string' }, { name: 'patch', type: 'same shape as addScene3DNode spec (without id)' }] },
+  { id: 'editor.removeScene3DNode', store: 'editor', method: 'removeScene3DNode', undoable: true, returns: 'the removed node ids (the node and everything under it)',
+    description: 'Remove a 3D scene node and its children (B94). Point lights attached to a removed node are detached.',
+    params: [LAYER_ID, { name: 'nodeId', type: 'string' }] },
+  { id: 'editor.addScene3DLight', store: 'editor', method: 'addScene3DLight', undoable: true, returns: 'the light id',
+    description: 'Add a light to a 3D scene (B94, at most 8). kind ambient (uniform), directional (key / fill from azimuth / elevation degrees: the direction the light comes FROM, camera orbit convention: azimuth 0 = from +Z, 90 = from +X, elevation 90 = from above), rim (only the grazing edges seen from the camera light up, from azimuth / elevation; power = tightness, default 2), point (a bulb at position, optionally attached to nodeId (e.g. a muzzle), fading to 0 at range). color "#hex" | [r, g, b]; intensity (keyframe "scene3d.lights.<lightId>.intensity", SCENE frames).',
+    params: [LAYER_ID, { name: 'spec', type: '{ kind: "ambient" | "directional" | "rim" | "point"; id?: string; name?: string; enabled?: boolean; color?: string | number[]; intensity?: number; azimuth?: number; elevation?: number; power?: number; position?: [number, number, number]; nodeId?: string; range?: number }' }] },
+  { id: 'editor.updateScene3DLight', store: 'editor', method: 'updateScene3DLight', undoable: true,
+    description: 'Patch a 3D scene light (B94): name, enabled, color, static intensity (keyed: setKeyframes), azimuth / elevation (directional, rim), power (rim), position / range / nodeId (point; nodeId null detaches). The kind cannot change.',
+    params: [LAYER_ID, { name: 'lightId', type: 'string' }, { name: 'patch', type: 'same shape as addScene3DLight spec (without kind / id)' }] },
+  { id: 'editor.removeScene3DLight', store: 'editor', method: 'removeScene3DLight', undoable: true,
+    description: 'Remove a 3D scene light (B94).', params: [LAYER_ID, { name: 'lightId', type: 'string' }] },
+  { id: 'editor.setScene3DCamera', store: 'editor', method: 'setScene3DCamera', undoable: true,
+    description: 'Static values of a 3D scene\'s orbit camera (B94): target [x, y, z] (what it looks at), distance (> 0), azimuth (degrees around the vertical: 0 = camera on +Z looking toward -Z, 90 = on +X), elevation (degrees up, looking down), roll (degrees, positive turns the picture clockwise), fov (vertical, 1..170 degrees). Defaults: target [0, 0.6, 0], distance 6, azimuth 25, elevation 15, fov 35. Animate with editor.setKeyframes path "scene3d.camera.<targetX|targetY|targetZ|distance|azimuth|elevation|roll|fov>" at COMP frames (the camera ignores the scene clock, so it keeps moving through a slow-motion or freeze). A keyed channel refuses a static value.',
+    params: [LAYER_ID, { name: 'patch', type: '{ target?: [number, number, number]; distance?: number; azimuth?: number; elevation?: number; roll?: number; fov?: number }' }] },
+  { id: 'editor.setScene3DSpeed', store: 'editor', method: 'setScene3DSpeed', undoable: true,
+    description: 'Slow motion / speed ramps for a whole 3D scene (B94): constant-speed segments, each { frame (comp frame), speed (1 = real time, 0.25 = quarter speed, 0 = freeze, negative = backwards) } holding until the next; before the first the scene runs at 1x from 0 s at the clip start. Rebuilds the scene-time curve (linear keys, exact); every node / light / material animation inside the scene follows it, the camera does not. [] or null = real time. For an eased ramp key "scene3d.time" yourself with editor.setKeyframes (comp frames -> scene seconds).',
+    params: [LAYER_ID, { name: 'segments', type: '{ frame: number; speed: number }[] | null' }] },
+
   // ----- precomp -----
   { id: 'editor.precomposeSelection', store: 'editor', method: 'precomposeSelection', undoable: true, params: [],
     description: 'Wrap the selected layers into a new sub-composition (keeps world transforms).' },
@@ -1123,6 +1152,13 @@ export const AGENT_FEATURES: readonly AgentFeature[] = [
     ui: 'Agent / MCP only for now (no Inspector panel yet)',
     actions: ['editor.setCornerPin', 'editor.setKeyframes'], status: 'shipped',
     notes: 'Reuses the B27 homography (core/tracking/homography.ts) folded into the 2.5D mvp vertex path: exact projective warp, proven within 1 px on shape, text and precomp layers (gpu:camera-cards) + verify:corner-pin. Masks on a pinned layer stay in the unpinned layer space; per-glyph text stamps (text animators) are not pinned.' },
+
+  // scene3d
+  { id: 'scene3d.layer', area: 'scene3d', name: 'Scene3D layer (real 3D scene)',
+    description: 'B94 foundation of the real 3D track: a layer holding a 3D scene - box / sphere / cylinder / cone / capsule / plane / extruded-polygon meshes in a parent hierarchy, materials (base colour, check / plaid / stripe pattern, shading amount, emissive, opacity), ambient / directional / rim / point lights, an orbit camera (target, distance, azimuth, elevation, roll, fov) and a scene clock (speed ramps and freezes apply to everything inside the scene, not the camera). Every channel is keyframable; the layer saves, loads and round-trips through .ffx.',
+    ui: 'Canvas toolbar > 3D Scene, or right-click the canvas / timeline > New 3D Scene; Inspector > 3D Scene tab (camera, scene time, nodes, lights)',
+    actions: ['editor.addScene3DLayer', 'editor.addScene3DNode', 'editor.updateScene3DNode', 'editor.removeScene3DNode', 'editor.addScene3DLight', 'editor.updateScene3DLight', 'editor.removeScene3DLight', 'editor.setScene3DCamera', 'editor.setScene3DSpeed', 'editor.setKeyframes'], status: 'partial',
+    notes: 'NOT DRAWN YET: the depth-buffered GPU mesh pass is B95, so render_frame / export show nothing for the layer today (it is skipped, the rest of the frame is unchanged). Keyframe paths: scene3d.time (comp frames -> scene seconds); scene3d.camera.<channel> (comp frames); scene3d.nodes.<nodeId>.transform.<channel>, scene3d.nodes.<nodeId>.material.<opacity|emissiveIntensity>, scene3d.lights.<lightId>.intensity (SCENE frames = frames since the clip start at 1x). y-up scene units, right-handed; the projection maps up to the top of the frame. Pure engine: src/core/scene3d/ (meshes, orbit camera with a tight near / far, evaluation, reference shading, sanitizer, edit ops), npm run verify:scene3d-core.' },
 
   // captions
   { id: 'captions.auto', area: 'captions', name: 'Auto captions',

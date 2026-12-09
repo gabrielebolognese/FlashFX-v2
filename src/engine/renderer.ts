@@ -4552,6 +4552,10 @@ export class WebGPURenderer {
       // browser-gated). Until it lands the layer resolves + persists but draws nothing here, keeping
       // frames with no beam byte-identical. `layer.beam` carries the resolved centreline + params.
       if (layer.layerType === 'beam') continue;
+      // Scene3D (B94): resolves (camera, lights, draw list over cached meshes) and persists; B95's isolated
+      // depth-buffered mesh pass draws it. Skipped here until then (it has no 2D payload), so frames are
+      // byte-identical with or without a scene3d layer.
+      if (layer.layerType === 'scene3d') continue;
       if (layer.layerType === 'text') {
         // Skip the layer being edited on-canvas - the textarea overlay renders its text.
         // Glyph stamps (animators / mixed styles) carry `<layerId>#g<i>` ids: hide those too.

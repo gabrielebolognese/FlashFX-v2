@@ -1635,6 +1635,41 @@ export interface AdjustmentLayer {
   masks?: Mask[];
 }
 
+/**
+ * Scene3D layer (B94, Impact track): a REAL 3D scene (meshes in a parent hierarchy, lights, an orbit camera,
+ * its own scene clock) rendered into a comp-sized frame that the layer places like an image (its ordinary
+ * transform, opacity, masks, blend mode). The scene is authored y-up in scene units; see core/scene3d/types.ts
+ * for the coordinate + time conventions. B95 draws it (depth-buffered mesh pass); until then it resolves,
+ * persists and is editable but draws nothing.
+ */
+export interface Scene3DLayer {
+  id: string;
+  type: 'scene3d';
+  name: string;
+  parentId: string | null;
+  trackId: string | null;
+  visible: boolean;
+  locked: boolean;
+  blendMode: BlendMode;
+  transform: Transform;
+  inPoint: number;
+  outPoint: number;
+  /** Effect stack on the rendered frame (B95 composites through the image bucket). */
+  effects?: LayerEffect[];
+  effectsEnabled?: boolean;
+  motionBlur?: boolean;
+  motionBlurShutter?: number;
+  shadow?: LayerShadow;
+  glow?: LayerGlow;
+  blur?: LayerBlur;
+  /** B33/B47/B50 animated overrides of static colour / effect fields (core/animProps.ts). */
+  animProps?: LayerAnimProps;
+  is3D?: boolean;
+  masks?: Mask[];
+  trackMatte?: TrackMatteMode;
+  scene3d: import('./scene3d/types').Scene3D;
+}
+
 // Editor-only decorations common to every layer type. Kept as a shared
 // intersection (rather than copied into all 14 interfaces) so a new field lands
 // once; the distribution `X & (A | B)` = `(X & A) | (X & B)` preserves the
@@ -1672,10 +1707,10 @@ export interface CornerPin {
   bottomLeft: AnimatableProperty;
 }
 
-export type Layer = (ShapeLayer | TextLayer | GroupLayer | VideoLayer | ImageLayer | AudioLayer | ParticleLayer | AnimationItemLayer | FieldSampledLayer | GenerativePatternLayer | LottieIconLayer | LayoutObjectLayer | LayoutContainerLayer | ClonerLayer | PrecompLayer | BeamLayer | CameraLayer | AdjustmentLayer) & LayerDecorations;
+export type Layer = (ShapeLayer | TextLayer | GroupLayer | VideoLayer | ImageLayer | AudioLayer | ParticleLayer | AnimationItemLayer | FieldSampledLayer | GenerativePatternLayer | LottieIconLayer | LayoutObjectLayer | LayoutContainerLayer | ClonerLayer | PrecompLayer | BeamLayer | CameraLayer | AdjustmentLayer | Scene3DLayer) & LayerDecorations;
 
 // Track system
-export type TrackType = 'video' | 'image' | 'text' | 'shape' | 'group' | 'audio' | 'particle' | 'animationItem' | 'fieldSampled' | 'generativePattern' | 'lottieIcon' | 'hbox' | 'vbox' | 'grid' | 'layoutContainer' | 'cloner' | 'precomp' | 'beam' | 'camera' | 'adjustment' | 'mixed';
+export type TrackType = 'video' | 'image' | 'text' | 'shape' | 'group' | 'audio' | 'particle' | 'animationItem' | 'fieldSampled' | 'generativePattern' | 'lottieIcon' | 'hbox' | 'vbox' | 'grid' | 'layoutContainer' | 'cloner' | 'precomp' | 'beam' | 'camera' | 'adjustment' | 'scene3d' | 'mixed';
 
 export interface Track {
   id: string;
@@ -2330,6 +2365,9 @@ export interface ResolvedLayer {
   // Adjustment layer (B11b): its resolved effect stack + which layers below it covers. The renderer's
   // apply-below composite (B11b-gpu) consumes this; the layer itself draws nothing.
   adjustment?: ResolvedAdjustment;
+  // Scene3D (B94): the scene evaluated for this frame (scene clock, camera, lights, world matrices, draw
+  // list). B95's mesh pass renders it into a comp-sized texture; until then the renderer skips the layer.
+  scene3d?: import('./scene3d/types').ResolvedScene3D;
   // B38: a shape layer's glass material for this frame (the renderer turns it into an adjustment pass
   // clipped to the outline, core/effects/glass.ts). Absent = no glass.
   glass?: ResolvedGlass;
@@ -2353,7 +2391,7 @@ export interface ResolvedLayer {
   // True when this layer is consumed AS a matte source (drawn into the matte, not composited on its
   // own). Resolve marks it not visible so the standalone draw is skipped until the composite lands.
   consumedAsMatte?: boolean;
-  layerType: 'shape' | 'text' | 'video' | 'image' | 'audio' | 'particle' | 'fieldSampled' | 'generativePattern' | 'lottieIcon' | 'cloner' | 'precomp' | 'beam' | 'adjustment';
+  layerType: 'shape' | 'text' | 'video' | 'image' | 'audio' | 'particle' | 'fieldSampled' | 'generativePattern' | 'lottieIcon' | 'cloner' | 'precomp' | 'beam' | 'adjustment' | 'scene3d';
 }
 
 /**

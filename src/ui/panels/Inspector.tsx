@@ -56,6 +56,7 @@ import { FieldSamplingPanel } from './FieldSamplingPanel';
 import { GenerativePatternPanel } from './GenerativePatternPanel';
 import { Camera3DView } from './Camera3DView';
 import { ClonerInspector } from './ClonerInspector';
+import { Scene3DInspector } from './Scene3DInspector';
 import { AnimatePanel } from './AnimatePanel';
 import { ImpactShakeSection } from './ImpactShakeSection';
 import { ShapeMaterialPanel } from './ShapeMaterialPanel';
@@ -282,6 +283,7 @@ export function Inspector() {
     { id: 'stagger', label: 'Stagger', icon: <Zap size={13} />, show: false },
     { id: 'fieldSampling', label: 'Field', icon: <Grid3x3 size={13} />, show: layer.type === 'fieldSampled' },
     { id: 'cloner', label: 'Cloner', icon: <Boxes size={13} />, show: layer.type === 'cloner' },
+    { id: 'scene3d', label: '3D Scene', icon: <Box size={13} />, show: layer.type === 'scene3d' },
     { id: 'code', label: 'Code', icon: <Code2 size={13} />, show: layer.type !== 'audio' && layer.type !== 'group' },
     { id: 'animate', label: 'Animate', icon: <Sparkles size={13} />, show: true },
   ];
@@ -416,6 +418,9 @@ function InspectorTabContent({ tab, layer }: { tab: InspectorTab; layer: Layer }
 
   if (tab === 'cloner') {
     return <ClonerInspector />;
+  }
+  if (tab === 'scene3d' && layer.type === 'scene3d') {
+    return <Scene3DInspector layer={layer} />;
   }
   if (tab === 'fieldSampling') {
     return <FieldSamplingPanel />;
