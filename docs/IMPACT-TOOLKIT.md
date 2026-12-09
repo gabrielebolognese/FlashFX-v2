@@ -791,3 +791,120 @@ It is a bake: playback and export read the finished asset.
   change over comp frames 10-20: stepped 0 to 15 grey levels (a hold, then a jump every fifth frame) vs baked
   0.7 to 3.8 (an even change every frame). Around the shot (source 173.8-174.4) the in-betweens show no tearing or
   doubled rifle at 540 px.
+
+## Point tracker: track a point, bake to keyframes / match-move (B99)
+
+**What.** Follows one point (position) or two points (position + rotation + uniform scale) through a video clip
+and bakes the track onto a layer, so graphics, lights, 3D scenes or effect centres ride a detail of the footage.
+The tracker (pure, deterministic, no model and no download):
+- **Pyramidal KLT**: inverse-compositional Lucas-Kanade on Gaussian-weighted, gain / bias-normalized patches
+  (lighting changes do not move the point), coarse to fine (pyramid depth from the search size), seeded by a
+  constant-velocity prediction. Coarse levels keep the same AREA of the picture as the full-size patch, so a small
+  detail over a differently moving background stays the detail.
+- **NCC search fallback**: an exhaustive normalized cross-correlation search on the finest affordable level when
+  KLT fails or matches poorly (big jumps, recoil), refined down to sub-pixel.
+- **Similarity refinement**: on the full-size level the fit also solves rotation and scale (translation + turn +
+  zoom), so a feature that turns or scales between frames does not bias the position.
+- **Drift correction**: each frame is re-aligned against the REFERENCE patch (the frame the point was placed on),
+  carried through the accumulated turn / zoom, whenever it still matches (NCC 0.85+). A rigid detail does not
+  random-walk away over hundreds of frames.
+- **Verification**: confidence = NCC against the last good patch; a forward-backward check (the new patch must
+  track back onto the previous point, within 1 px).
+- **Lost-track handling**: a failed step marks the frame lost (never keyed: the keys interpolate across the gap),
+  keeps the last good patch, widens the search and predicts the turn / zoom across the gap; the point is
+  re-acquired only on a strict, unique match (NCC 0.85+). After 90 lost frames the track ends.
+- **Clip timing**: the tracker runs on the SOURCE frames the clip shows (speed, reverse, Time Remap, freeze; a
+  Frame Mix / flow-baked frame uses the in-between position of its two source frames), decoded once each with the
+  export reader (exact, upright, no proxy; backward runs decode in forward chunks). The clip's resolved placement on
+  every comp frame (the real `resolveFrame`, the renderer's quad formula) maps the point to comp px, so a moving,
+  rotated or scaled clip is handled.
+
+**Bake.** One undo step (`editor.applyPointTrack`):
+- **New controller** (default): an invisible group layer named "<clip> track", spanning the clip, sitting on the
+  point (position keys; rotation / scale keys with two points). Parent anything to it (`editor.setLayerParent`).
+- **An existing layer**: keys on its `transform.position` (keys of that property inside the tracked range are
+  replaced, outside kept; a separated position is re-coupled first). Offset "keep" (default): the layer stays where
+  it is on the reference frame and moves with the point; "none": its anchor snaps onto the point; or [dx, dy]. With
+  two points, rotation (unwrapped, no 360 jumps) and uniform scale relative to the reference frame, through
+  `core/tracking/matchMove.ts` (the target is carried rigidly around the point). A parented target gets keys in its
+  parent's space.
+
+**Where.**
+- Select a video layer > Inspector > Video > **Track point**. The point appears on the canvas (crosshair, feature
+  box = the followed patch, dashed search box = the largest motion per frame): drag it onto a corner or a small
+  contrasty mark. Points: 1 (position) or 2 (+ rotation / scale). Feature / Search sizes (source px). **Track
+  backward** / **Track forward** run from the reference frame to the clip's first / last frame (progress, Cancel);
+  both directions merge into one track. The path shows tracked frames green, lost frames red; the points follow the
+  track while scrubbing; dragging a point on any frame makes that frame the reference (re-track). **Apply to**: New
+  controller (null) or any visual layer, Keep the layer where it is, Rotation / Scale (two points), **Apply track**.
+- Right-click the clip > Video > **Track Point** (opens the same session).
+- Media Pool > a video > AI > **Motion Tracking** (the menu item that used to be disabled): adds the clip to the
+  timeline and opens the tracker on it.
+
+**Agent.**
+- `agent.trackPoint { layerId, x, y, startFrame, endFrame, targetLayerId?, options? }`: (x, y) comp px on
+  startFrame; endFrame later = forward, earlier = backward (clamped into the clip); targetLayerId = the layer to
+  key, omitted / null = a new controller. options: `point2` [x, y] (second point), `space: "source"` (points in the
+  clip's source px), `featureSize` 7..97 (25), `searchSize` 4..400 (40), `minConfidence` 0.3..0.99 (0.75),
+  `rotation` / `scale` (two points), `offset` "keep" | "none" | [dx, dy], `target: "none"` (only the track), `name`.
+  Returns `{ layerId, startFrame, endFrame, direction, firstFrame, lastFrame, sourceStart, sourceEnd, frames,
+  tracked, lost, lostRanges, meanConfidence, minConfidence, track: [{ frame, x, y, ok, confidence, sourceFrame,
+  sourceX, sourceY }], trackB?, trackWidth, trackHeight, applied: { target, layerId, channels, keys } | null,
+  warnings, seconds }`. The MCP gives it a 60-minute timeout.
+- Feature `media.point-tracker` (browser-gated). Recipe `track-attach`: pin a layer to a tracked detail.
+
+**Tips.** Pick a corner or a small contrasty mark a little INSIDE the object: a patch that straddles an outline
+half-follows the background behind it. Use "keep" offset to attach something to a spot that does not track well
+itself (track a mark on the barrel, keep the flash at the muzzle). Raise Search for recoil and whip pans.
+
+**Limits.**
+- Translation + similarity patches: perspective changes, strong motion blur, a detail that changes shape, or a
+  partial cover can bias the point by up to about a pixel (it snaps back when the patch clears); a full cover is
+  flagged lost and re-acquired.
+- Tracking runs at the source size up to 2048 px on its long side; on the main thread (the decode is the slow part).
+- A 3D or corner-pinned clip maps through its flat 2D placement (warned). A parented target uses the keyframed
+  transforms of its parents (not their expressions or motion paths). The clip should not move after the bake
+  (re-track if it does: the keys are in comp space).
+- The session (points, the track) is not saved with the project; the baked keys are.
+- Planar (four-corner) tracking and stabilization are not part of this batch (`core/tracking/homography.ts` /
+  `matchMove.ts` `stabilizeCorrections` are ready for them).
+
+**Proof.**
+- Pure core: `src/core/tracking/pointTracker.ts` (tracker), `trackBake.ts` (placement, source span, keys).
+  `npm run verify:tracker` (19 checks) on analytically rendered footage (band-limited textures, exact sub-pixel
+  motion):
+  - a curved sub-pixel path: max error 0.011 px; with sensor noise (sigma 8 levels) 0.11 px; 22 px / frame jumps
+    0.004 px; backward 0.018 px; a feature turning 82 degrees and scaling 0.75..1.25x over 120 frames 0.008 px
+    (translation-only KLT drifted to 1.35 px there: the similarity fit + reference correction fixed it); 300 noisy
+    frames 0.08 px with no drift;
+  - a full cover: exactly the covered frames lost, re-acquired within 0.012 px (also on a feature that turned 9
+    degrees while covered: 0.003 px); a 40% partial cover: never dragged off (worst 0.56 px), back within 0.011 px
+    the frame it clears; a feature leaving the picture is never tracked outside, the track ends; a flat patch and a
+    straight edge are reported as weak features; bit-identical repeat runs; option sanitizing;
+  - the bake maths: source <-> comp placement == the renderer's quad formula (rotation, flipped non-uniform scale,
+    anchor) to 1e-13 px; source span and blended sampling; offset modes, lost frames skipped, frame order; two-point
+    rotation unwrapped through +-180, uniform scale, the target carried rigidly; parent space; merging into existing
+    keys; lost ranges.
+- `npm run gpu:tracker` (11 checks, local: Chrome + GPU + ffmpeg) through the MCP on a synthetic clip (a textured
+  disc on a curved path, turning 1.5 degrees a frame, an occluder on source frames 34-39):
+  - clear errors (a shape layer, a point off the picture, an unknown option, rotation without point2, a start outside
+    the clip);
+  - forward, 60 frames in about 17 s (incl. the decode): every tracked frame within 0.091 source px (mean 0.027),
+    exactly frames 34-39 lost, re-acquired on the first clear frame; the new controller's 54 keys == the track; one
+    undo step;
+  - render_frame on a rotated (12 degrees), non-uniformly scaled (2.85 x 3.15) and moved clip: a red marker keyed by
+    the track (offset none) is drawn within 0.13 to 0.40 comp px of the analytic feature (0.5 source px = 1.42 comp
+    px);
+  - two points: rotation keys within 0.085 degrees and scale within 0.0023 of the comp-space line between the
+    analytic points (47.5 degrees over 30 frames);
+  - backward 59 -> 0: within 0.120 source px, the occluder flagged, first sample = frame 59;
+  - a speed 0.5 clip: comp 0-40 tracks source 0-20, frames repeat in pairs, within 0.091 source px;
+  - export_project -> import_project keeps the keys and the frame renders byte-identical.
+- Local founder-clip run (nothing committed; derivatives only in the OS temp dir): a point on the muzzle tip
+  (source 368, 314 of 478 x 850, feature 21 px) over comp frames 90-270: 180 / 181 frames tracked in 5.8 s; lost
+  only on frame 258 (the third shot's flash), re-acquired the next frame; confidence 0.79..1 (mean 0.985), dipping
+  at each shot (0.79 on 109, 0.87 on 175). Crops at frames 90 / 108 / 174 / 257 show the point on the barrel tip.
+  Found: the camera is NOT static over this range: four background points (vegetation, ground, a post) drift
+  about 15 px left and 7 px down from frame 90 to 270, within 0.5 px of each other and of the tip; the tip adds 1 to
+  2 px of recoil jitter at the shots. Attach effects to the muzzle with a track (or stabilize first), not a fixed
+  position.

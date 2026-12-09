@@ -26,6 +26,7 @@ import { autoCaptionAudioLayers } from '../../store/autoCaption';
 import { useSilenceStore } from '../../store/silenceStripper';
 import { useSilhouetteMatteStore } from '../../store/silhouetteMatte';
 import { useFlowBakeStore } from '../../store/flowBake';
+import { openTracker } from '../panels/tracker/openTracker';
 import { videoDecoderPool } from '../../engine/video/videoDecoderPool';
 import { generateThumbnailSheet } from '../../engine/video/thumbnailSheet';
 import { detectSceneCuts } from '../../engine/video/sceneDetect';
@@ -675,6 +676,11 @@ function buildVideoClipSection(layerId: string, assetId: string): MenuEntry[] {
         item('silhouette-matte', 'Create Silhouette Matte', () => useSilhouetteMatteStore.getState().show(layerId), PersonStanding),
         // B98: optical-flow in-between frames baked for the source range the clip shows (modal: range, factor, quality).
         item('flow-slowmo', 'Bake Flow Slow Motion', () => useFlowBakeStore.getState().show(layerId), Waves),
+        // B99: the point tracker session (on-canvas point + Inspector > Video > Point tracker).
+        item('track-point', 'Track Point', () => {
+          const l = useEditorStore.getState().composition.layers.find((q) => q.id === layerId);
+          if (l && l.type === 'video') { ed.selectLayer(layerId); openTracker(l); }
+        }, Crosshair),
         item('freeze-frame-vid', 'Freeze on Playhead', () => ed.freezeVideoOnPlayhead(layerId), Image),
       ],
     },
@@ -984,7 +990,14 @@ export function buildMediaAssetMenu(assetType: 'image' | 'video' | 'audio', asse
             useCaptionStore.getState().open({ layerId: lid, assetId, clipStartFrame: layer.inPoint, name: layer.name });
           }
         }, Type),
-        disabled('motion-track', 'Motion Tracking', Crosshair),
+        // B99: add the video to the timeline, then open the point tracker on it.
+        item('motion-track', 'Motion Tracking', () => {
+          ed.addVideoFromAsset(assetId, cx, cy);
+          const st = useEditorStore.getState();
+          const lid = st.selection.activeId;
+          const layer = lid ? st.composition.layers.find((l) => l.id === lid) : null;
+          if (layer && layer.type === 'video') openTracker(layer);
+        }, Crosshair),
       ],
     });
   }

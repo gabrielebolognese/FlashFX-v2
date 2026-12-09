@@ -15,6 +15,7 @@ import { useProjectStore } from '../../project-system/hooks/useProjectStore';
 import { TransformOverlay } from './TransformOverlay';
 import { MotionPathOverlay } from './MotionPathOverlay';
 import { MaskOverlay } from './MaskOverlay';
+import { TrackerOverlay } from './TrackerOverlay';
 import { GridOverlay } from './GridOverlay';
 import { ShapeCreationOverlay } from './ShapeCreationOverlay';
 import { TextCreationOverlay } from './TextCreationOverlay';
@@ -387,6 +388,7 @@ export function Viewport() {
       <TransformOverlay style={overlayStyle} />
       <MotionPathOverlay style={overlayStyle} />
       <MaskOverlay style={overlayStyle} />
+      <TrackerOverlay style={overlayStyle} />
       <GridOverlay
         canvasWidth={compW}
         canvasHeight={compH}

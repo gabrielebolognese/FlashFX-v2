@@ -59,6 +59,7 @@
     "verify:rig": "node scripts/verify-rig.mjs",
     "verify:anim-presets": "node scripts/verify-anim-presets.mjs",
     "verify:tracking": "node scripts/verify-tracking.mjs",
+    "verify:tracker": "node scripts/verify-tracker.mjs",
     "verify:keying": "node scripts/verify-keying.mjs",
     "verify:cleanup": "node scripts/verify-cleanup.mjs",
     "verify:vfx": "node scripts/verify-vfx.mjs",
@@ -231,7 +232,8 @@
     "gpu:scene3d": "node scripts/gpu-scene3d.mjs",
     "gpu:scene3d-kit": "node scripts/gpu-scene3d-kit.mjs",
     "gpu:matte": "node scripts/gpu-matte.mjs",
-    "gpu:flow-bake": "node scripts/gpu-flow-bake.mjs"
+    "gpu:flow-bake": "node scripts/gpu-flow-bake.mjs",
+    "gpu:tracker": "node scripts/gpu-tracker.mjs"
   },
   "dependencies": {
     "@dimforge/rapier2d-compat": "^0.19.3",

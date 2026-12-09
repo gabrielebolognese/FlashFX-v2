@@ -481,6 +481,17 @@ Never leave real motion on linear (the default for `addKeyframe`), except progre
   too). factor "auto" matches the slowest stretch (5x -> 5). Turn Frame Mix on (`video.frameBlend`) for eased
   ramps: it cross-dissolves between baked frames. Re-time first, bake second; `editor.setVideoFlowBake { layerId,
   bake: null }` drops the bake. Recipe `flow-slowmo`. Details: `docs/IMPACT-TOOLKIT.md`.
+- **Point tracker / match-move (B99).** `agent.trackPoint { layerId, x, y, startFrame, endFrame, targetLayerId?,
+  options? }` follows the detail at (x, y) (comp px on startFrame) through a video clip, forward (endFrame later) or
+  backward (earlier), on the source frames the clip shows (speed / Time Remap honoured), and keys it in one undo
+  step: onto `targetLayerId`'s position (offset "keep": the layer stays where it is and moves with the point;
+  "none": snaps onto it) or, without a target, onto a NEW CONTROLLER (an invisible group layer: parent anything to it
+  with `editor.setLayerParent`). `options.point2` + `rotation` / `scale` add two-point rotation / scale; `target:
+  "none"` only returns the track (`track[]`: comp px, source px, ok, confidence per frame). Covered / lost frames are
+  `ok: false` and never keyed. Pick a corner or a small contrasty mark a little INSIDE the object (a patch that
+  straddles the outline half-follows the background); `featureSize` (default 25 source px) and `searchSize` (40, raise
+  it for recoil / whip pans). Place and time the clip first: the track is baked in comp space. Recipe `track-attach`.
+  Details: `docs/IMPACT-TOOLKIT.md`.
 - **Effects on text and shapes (B57).** `agent.applyLayerEffects { layerId, effects: [{ effect, params? }], mode? }`
   puts an effect stack on any visual layer. A text / shape layer is first nested in a precomp
   (it stays editable inside: `editor.enterPrecomp { compositionId }`), and the stack runs on the precomp

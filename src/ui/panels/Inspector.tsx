@@ -47,6 +47,7 @@ import { useAgentBuildStore } from '../agent-build/agentBuildStore';
 import { useSilenceStore } from '../../store/silenceStripper';
 import { useSilhouetteMatteStore } from '../../store/silhouetteMatte';
 import { useFlowBakeStore } from '../../store/flowBake';
+import { TrackerPanel } from './tracker/TrackerPanel';
 import { BackgroundPanel } from './BackgroundPanel';
 import { ParticlePanel } from './ParticlePanel';
 import { ProceduralPanel } from './ProceduralPanel';
@@ -1908,6 +1909,7 @@ function VideoProperties({
         <StripSilenceButton layerId={layer.id} />
         <FlowBakeRow layerId={layer.id} bake={video.flowBake} />
         <SilhouetteMatteButton layerId={layer.id} />
+        <TrackerPanel layer={layer} />
       </div>
     </Section>
   );

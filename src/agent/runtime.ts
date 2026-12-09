@@ -78,6 +78,7 @@ import { pickSourceSlot } from '../cloner/sources';
 import { generateSfxAsset, extractAudioSegmentAsset, renderClipAudioAsset, type GenerateSfxRequest } from '../engine/audio/audioAssets';
 import { runSilhouetteMatte } from '../engine/matte/silhouetteMatteJob';
 import { runFlowBake } from '../engine/flow/flowBakeJob';
+import { runTrackPoint } from '../engine/tracking/trackPointJob';
 import { isFlowQuality, FLOW_QUALITIES } from '../core/flow/flowBake';
 import { DEFAULT_MATTE_MODEL, MATTE_MODEL_IDS, isMatteApplyMode, isMatteModelId, type MatteApplyMode, type MatteModelId } from '../core/matte/silhouetteMatte';
 import { placementForHit, isSfxKind, SFX_KINDS } from '../core/audio/sfxSynth';
@@ -1377,6 +1378,55 @@ const HELPERS: Record<AgentHelperMethod, (...args: unknown[]) => unknown> = {
       quality: isFlowQuality(o.quality) ? o.quality : undefined,
       name: typeof o.name === 'string' ? o.name : undefined,
       apply: o.apply !== false,
+    });
+    if (playbackController.getRenderer()) playbackController.renderCurrentFrame();
+    return result;
+  },
+
+  trackPoint: async (layerId, x, y, startFrame, endFrame, targetLayerId, options) => {
+    // B99: the same job as Inspector > Video > Track point (engine/tracking/trackPointJob.ts).
+    if (typeof layerId !== 'string' || !layerId) throw new Error('"layerId" must be a video layer id');
+    const num = (v: unknown, name: string): number => {
+      if (typeof v !== 'number' || !Number.isFinite(v)) throw new Error(`"${name}" must be a number`);
+      return v;
+    };
+    const px = num(x, 'x'), py = num(y, 'y'), sf = num(startFrame, 'startFrame'), ef = num(endFrame, 'endFrame');
+    if (targetLayerId !== undefined && targetLayerId !== null && (typeof targetLayerId !== 'string' || !targetLayerId)) throw new Error('"targetLayerId" must be a layer id or null (null = a new controller layer)');
+    if (options !== undefined && options !== null && (typeof options !== 'object' || Array.isArray(options))) throw new Error('"options" must be an object');
+    const o = (options ?? {}) as Record<string, unknown>;
+    const known = ['point2', 'space', 'featureSize', 'searchSize', 'minConfidence', 'rotation', 'scale', 'offset', 'target', 'name'];
+    for (const k of Object.keys(o)) if (!known.includes(k)) throw new Error(`unknown option "${k}" (options: ${known.join(', ')})`);
+    const pair = (v: unknown): v is [number, number] => Array.isArray(v) && v.length === 2 && v.every((n) => typeof n === 'number' && Number.isFinite(n));
+    if (o.point2 !== undefined && o.point2 !== null && !pair(o.point2)) throw new Error('"point2" must be [x, y] numbers');
+    if (o.space !== undefined && o.space !== null && o.space !== 'comp' && o.space !== 'source') throw new Error('"space" must be comp or source');
+    for (const k of ['featureSize', 'searchSize', 'minConfidence']) {
+      if (o[k] !== undefined && o[k] !== null && (typeof o[k] !== 'number' || !Number.isFinite(o[k] as number))) throw new Error(`"${k}" must be a number`);
+    }
+    if (typeof o.featureSize === 'number' && (o.featureSize < 7 || o.featureSize > 97)) throw new Error('"featureSize" must be 7..97 source px');
+    if (typeof o.searchSize === 'number' && (o.searchSize < 4 || o.searchSize > 400)) throw new Error('"searchSize" must be 4..400 source px');
+    if (typeof o.minConfidence === 'number' && (o.minConfidence < 0.3 || o.minConfidence > 0.99)) throw new Error('"minConfidence" must be 0.3..0.99');
+    for (const k of ['rotation', 'scale']) if (o[k] !== undefined && typeof o[k] !== 'boolean') throw new Error(`"${k}" must be a boolean`);
+    if (o.offset !== undefined && o.offset !== null && o.offset !== 'keep' && o.offset !== 'none' && !pair(o.offset)) throw new Error('"offset" must be "keep", "none" or [dx, dy]');
+    if (o.target !== undefined && o.target !== null && o.target !== 'null' && o.target !== 'layer' && o.target !== 'none') throw new Error('"target" must be null, layer or none');
+    if (o.target === 'layer' && !targetLayerId) throw new Error('target "layer" needs targetLayerId');
+    if (o.name !== undefined && o.name !== null && typeof o.name !== 'string') throw new Error('"name" must be a string');
+    if ((o.rotation === true || o.scale === true) && !pair(o.point2)) throw new Error('rotation / scale need a second point (options.point2)');
+    const layer = useEditorStore.getState().composition.layers.find((l) => l.id === layerId);
+    if (!layer) throw new Error(`no layer "${layerId}" (agent.getState lists layers)`);
+    if (layer.type !== 'video') throw new Error(`"${layer.name}" is a ${layer.type} layer: the point tracker needs a video layer`);
+    const result = await runTrackPoint({
+      layerId,
+      points: pair(o.point2) ? [[px, py], o.point2] : [[px, py]],
+      space: o.space === 'source' ? 'source' : 'comp',
+      startFrame: sf, endFrame: ef,
+      featureSize: typeof o.featureSize === 'number' ? o.featureSize : undefined,
+      searchSize: typeof o.searchSize === 'number' ? o.searchSize : undefined,
+      minConfidence: typeof o.minConfidence === 'number' ? o.minConfidence : undefined,
+      target: o.target === 'none' ? 'none' : targetLayerId ? 'layer' : 'null',
+      targetLayerId: typeof targetLayerId === 'string' ? targetLayerId : undefined,
+      rotation: o.rotation === true, scale: o.scale === true,
+      offset: o.offset === 'keep' || o.offset === 'none' || pair(o.offset) ? o.offset : undefined,
+      name: typeof o.name === 'string' ? o.name : undefined,
     });
     if (playbackController.getRenderer()) playbackController.renderCurrentFrame();
     return result;

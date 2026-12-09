@@ -1,0 +1,38 @@
+{
+  "id": "track-attach",
+  "name": "Pin a layer to a tracked point of the footage (match-move)",
+  "category": "accent",
+  "description": "Make any layer (a light flash, a label, a 3D scene, a callout) move with a detail of a video clip: agent.trackPoint follows the detail at point (comp px on the start frame: a corner, a mark, a contrasty spot, ideally a little inside the object rather than on its outline) through the clip's source frames from start to end (pyramidal KLT + NCC search, sub-pixel, drift-corrected; covered frames are skipped, the point is re-acquired when it comes back), and keys attachLayerId's position with the track in one undo step. offset 'keep' (default) keeps the layer where it is on the start frame and carries it along; 'none' snaps its anchor onto the detail. The clip must already be placed and timed (agent.setClipTiming) and should not move itself after tracking (re-track if it does). For several layers, track once onto a new controller (agent.trackPoint without targetLayerId) and parent them to it (editor.setLayerParent).",
+  "source": [
+    "Impact track brief (Dec 2026): the muzzle flash, the shockwave centre and the portal ride the rifle in the founder's footage (B99)",
+    "r09 footage shots: graphics that sit on the creator's footage, here pinned to a tracked detail so they move with it"
+  ],
+  "taste": [
+    "TASTE.md 1 Purpose (every element earns its place: a pinned graphic reads as part of the shot)"
+  ],
+  "params": {
+    "layerId": { "type": "layerId", "description": "The video clip to track." },
+    "attachLayerId": { "type": "layerId", "description": "The layer that follows the tracked point." },
+    "point": { "type": "vec2", "default": [540, 960], "description": "The detail to follow, in comp px on the start frame." },
+    "offset": { "type": "enum", "enum": ["keep", "none"], "default": "keep", "description": "keep: the layer stays where it is on the start frame and moves with the point; none: its anchor snaps onto the point." },
+    "featureSize": { "type": "integer", "default": 25, "min": 7, "max": 97, "description": "Width of the followed patch in source px (the detail plus a little surrounding texture)." },
+    "searchSize": { "type": "integer", "default": 40, "min": 4, "max": 400, "description": "Largest motion of the detail between two frames, in source px (raise it for whip pans or recoil)." }
+  },
+  "length30": "60",
+  "checkFrames30": ["0", "30", "60"],
+  "clip": false,
+  "lets": {},
+  "steps": [
+    {
+      "id": "track",
+      "action": "agent.trackPoint",
+      "args": {
+        "layerId": "{{layerId}}", "x": "{{point[0]}}", "y": "{{point[1]}}", "startFrame": "{{start}}", "endFrame": "{{end}}",
+        "targetLayerId": "{{attachLayerId}}",
+        "options": { "offset": "{{offset}}", "featureSize": "{{featureSize}}", "searchSize": "{{searchSize}}" }
+      }
+    }
+  ],
+  "returns": { "layerId": "{{attachLayerId}}", "tracked": "{{@track.result.tracked}}", "frames": "{{@track.result.frames}}", "lostRanges": "{{@track.result.lostRanges}}" },
+  "example": { "params": { "layerId": "clip_1", "attachLayerId": "flash_1", "point": [812, 700], "offset": "none" }, "startFrame": 90 }
+}

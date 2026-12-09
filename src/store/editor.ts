@@ -69,6 +69,7 @@ import { smoothSelected, wiggleSelected, exponentialScaleSelected } from '../cor
 import { resolveImpactShake, applyImpactShakeToLayer, type ImpactShakeOptions, type ResolvedImpactShake } from '../core/impactShake';
 import { cloneValue } from '../core/keyframeValue';
 import { buildKeyframesFromSpecs, canonicalEase, easeSpecError, CSS_EASES, type KeyframeSpec, type KeyframeEaseSpec, type ValueShape } from '../core/keyframeSpecs';
+import { mergeKeysInRange } from '../core/tracking/trackBake';
 import { planCameraMove, type CameraMoveTarget } from '../core/cameraMove';
 import { CORNER_PIN_KEYS, isConvexQuad } from '../core/cornerPin';
 import { applyShapeGlassInput, type ShapeGlassInput } from '../core/effects/glass';
@@ -361,6 +362,13 @@ export interface PlaceAudioClipOptions {
   volume?: number;
   /** Extract Audio: take this video clip's volume and mute the clip in the same undo step. */
   fromVideoLayerId?: string;
+}
+
+/** B99: the keys editor.applyPointTrack writes (comp frames; position in the target's parent space). */
+export interface PointTrackKeys {
+  position: KeyframeSpec[];
+  rotation?: KeyframeSpec[];
+  scale?: KeyframeSpec[];
 }
 
 /** B97: how editor.addSilhouetteMatteLayer puts a baked matte over its source clip. */
@@ -901,6 +909,15 @@ interface EditorState {
    * undo step. Returns false for a missing / non-video layer or an invalid bake.
    */
   setVideoFlowBake: (layerId: string, bake: VideoFlowBake | null) => boolean;
+  /**
+   * B99: apply a point track in ONE undo step (keys from core/tracking/trackBake.ts buildTrackKeys). With a target
+   * layer id the keys go onto its transform.position (and rotation / scale when given); keys of that property
+   * inside the tracked range are replaced, keys outside it kept. With null, a new controller is created: an
+   * invisible group layer (the "null" to parent other layers to) named `opts.name`, spanning opts.inPoint ..
+   * opts.outPoint (default the comp), selected. Returns the id of the layer that received the keys. Throws on a
+   * missing target, a target without that transform channel, or an empty track.
+   */
+  applyPointTrack: (targetLayerId: string | null, keys: PointTrackKeys, opts?: { name?: string; inPoint?: number; outPoint?: number }) => string;
   bakeKeyframes: (layerId: string, targets: KeyframeTarget[]) => void;
   distributeKeyframes: (layerId: string, targets: KeyframeTarget[]) => void;
   setKeyframeTangentMode: (layerId: string, targets: KeyframeTarget[], mode: TangentMode) => void;
@@ -5562,6 +5579,59 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     const newComp = { ...composition, layers: composition.layers.map((l) => (l.id === layerId ? ({ ...layer, video } as Layer) : l)) };
     exec({ label: bake === null ? 'Remove Flow Frames' : 'Use Flow Frames', execute: () => set({ composition: newComp }), undo: () => set({ composition: oldComp }) });
     return true;
+  },
+
+  applyPointTrack: (targetLayerId, keys, opts = {}) => {
+    const { composition, selection } = get();
+    if (!keys || !Array.isArray(keys.position) || keys.position.length === 0) throw new Error('the track has no tracked frames to key');
+    const channels: Array<[string, KeyframeSpec[]]> = [['transform.position', keys.position]];
+    if (Array.isArray(keys.rotation) && keys.rotation.length) channels.push(['transform.rotation', keys.rotation]);
+    if (Array.isArray(keys.scale) && keys.scale.length) channels.push(['transform.scale', keys.scale]);
+    const keyLayer = (layer: Layer): Layer => {
+      let out = layer;
+      // A separated position is re-coupled first (exact at its X / Y key frames), so the combined track keys drive it.
+      const pos = out.transform?.position;
+      if (pos && pos.separated) {
+        const dv = pos.defaultValue as Vec2;
+        out = { ...out, transform: { ...out.transform, position: { ...pos, separated: false, keyframes: mergeDimensions(pos.keyframesX, pos.keyframesY, dv[0], dv[1]), keyframesX: undefined, keyframesY: undefined } } } as Layer;
+      }
+      for (const [path, specs] of channels) {
+        const at = ensureKeyframeProperty(out, path);
+        if (!at) throw new Error(`"${path}" is not animatable on this ${layer.type} layer`);
+        const fresh = buildKeyframesFromSpecs(specs, { expected: valueShapeOf(at.prop), existing: [], merge: false });
+        out = deepSet(at.layer, `${at.path}.keyframes`, mergeKeysInRange(at.prop.keyframes, fresh)) as Layer;
+      }
+      return out;
+    };
+    const oldComp = composition;
+    const oldSel = selection;
+    if (targetLayerId) {
+      const layer = composition.layers.find((l) => l.id === targetLayerId);
+      if (!layer) throw new Error(`no layer with id "${targetLayerId}"`);
+      if (layer.type === 'audio' || layer.type === 'camera' || layer.type === 'adjustment') throw new Error(`a ${layer.type} layer cannot follow a track (pick a visual layer, or none for a new controller)`);
+      const updated = keyLayer(layer);
+      const newComp = { ...composition, layers: composition.layers.map((l) => (l.id === layer.id ? updated : l)) };
+      exec({ label: 'Apply Track', execute: () => { set({ composition: newComp }); }, undo: () => { set({ composition: oldComp }); } });
+      return layer.id;
+    }
+    const first = keys.position[0].value;
+    const fx = Array.isArray(first) ? Number(first[0]) : 0;
+    const fy = Array.isArray(first) ? Number(first[1]) : 0;
+    const dur = composition.settings.durationFrames;
+    const inPoint = typeof opts.inPoint === 'number' && Number.isFinite(opts.inPoint) ? Math.max(0, Math.round(opts.inPoint)) : 0;
+    const outPoint = typeof opts.outPoint === 'number' && Number.isFinite(opts.outPoint) ? Math.max(inPoint + 1, Math.round(opts.outPoint)) : Math.max(inPoint + 1, dur);
+    const group = createGroupLayer((opts.name && opts.name.trim()) || 'Track Point', Number.isFinite(fx) ? fx : 0, Number.isFinite(fy) ? fy : 0, outPoint);
+    group.inPoint = inPoint;
+    group.outPoint = outPoint;
+    const keyed = keyLayer(group);
+    const newComp = settleComposition(ensureLayerHasTrack({ ...composition, layers: [...composition.layers, keyed] }, keyed));
+    const newSel: SelectionState = sel([keyed.id], keyed.id);
+    exec({
+      label: 'Track Point',
+      execute: () => { set({ composition: newComp, selection: newSel }); },
+      undo: () => { set({ composition: oldComp, selection: oldSel }); },
+    });
+    return keyed.id;
   },
 
   reverseKeyframeValues: (layerId, targets) => {

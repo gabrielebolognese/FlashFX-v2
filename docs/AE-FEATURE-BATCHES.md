@@ -159,8 +159,8 @@ The implementation plan for [`AFTER-EFFECTS-PREMIUM-FEATURES.md`](./AFTER-EFFECT
 | B96 | Impact track: Scene3D content kit - low-poly humanoid + pose rig, rifle, casing physics, extruded 3D text, debris, muzzle flash | ✅ (headless-GPU verified, `gpu:scene3d-kit` 23/23 + `verify:scene3d-kit` 25; in-app eyeball owed) | **heavy** |
 | B97 | Impact track: video matting - person silhouette matte bake + one-click track matte (supersedes B79) | ✅ (browser; headless-GPU verified, `gpu:matte` 12/12 + `verify:matte-bake` 15; founder clip run local; in-app eyeball owed) | **heavy** |
 | B98 | Impact track: optical-flow slow motion - dense flow + interpolated-frame bake used by time remap | ✅ (browser; headless-GPU verified, `gpu:flow-bake` 11/11 + `verify:optical-flow` 21; founder clip run local; in-app eyeball owed) | **heavy** |
-| B99 | Impact track: point tracker - track a point, bake to keyframes / match-move (supersedes B27-track) | ⬜ (browser) ▶ **next** | **heavy** |
-| B100 | Impact track: depth from a single frame + Scene3D depth plane (2.5D parallax) | ⬜ (browser) | **heavy** |
+| B99 | Impact track: point tracker - track a point, bake to keyframes / match-move (supersedes B27-track) | ✅ (browser; headless-GPU verified, `gpu:tracker` 11/11 + `verify:tracker` 19; founder clip run local; in-app eyeball owed) | **heavy** |
+| B100 | Impact track: depth from a single frame + Scene3D depth plane (2.5D parallax) | ⬜ (browser) ▶ **next** | **heavy** |
 | B101 | Impact track: fracture / shatter render (supersedes B23-render) | ⬜ (browser) | medium |
 | PB1 | Playback: decoded-frame LRU on the mediabunny path (backward/oscillating scrubs hit the cache instead of re-walking the GOP) | ✅ | medium |
 | PB2a | Playback: keyframe-snap-then-refine on far seeks (kills the scrub freeze) | ✅ | medium |
@@ -1677,11 +1677,49 @@ Source: the founder's brief (2026-12-08) for a 10 s vertical "impact" video (108
   untouched here (a shader fix needs its own pixel harness). No layer separation, so thin occlusion strips at fast
   edges can smear. A bake does not extend itself when the clip is re-timed outside its source range.
 
-## B99 - Point tracker ⬜ (browser)
+## B99 - Point tracker ✅ (browser; headless-GPU verified, in-app eyeball owed)
 - **Delivers:** the tracker (supersedes B27-track): track a point (optionally two, for scale / rotation) through a video layer's frames: pyramidal NCC / KLT with subpixel refinement, confidence and lost-track handling, forward / backward; bake to keyframes on a target layer (position with an offset; rotation / scale through `core/tracking/matchMove.ts`) or onto a new controller layer; an Inspector "Track point" UI with an on-canvas track point; replace the disabled "Motion Tracking" menu item; agent action (`agent.trackPoint(layerId, x, y, startFrame, endFrame, targetLayerId?)`); docs.
 - **Depends on:** nothing.
 - **Perf weight:** heavy.
 - **Verification:** gates + `verify:tracker` (synthetic moving textured patch: error < 0.5 px, robust to noise, flags occlusion) + a browser run on a synthetic clip + a local founder-clip run (the muzzle tip over frames 90-270) with notes.
+
+**Delivered (Dec 2026):**
+- **Tracker** (`src/core/tracking/pointTracker.ts`, pure, deterministic, no model): pyramidal KLT (inverse-compositional
+  Lucas-Kanade on Gaussian-weighted, gain / bias-normalized patches; coarse levels keep the same picture AREA as the
+  full patch, min radius 5), an exhaustive NCC search on the finest affordable level when KLT fails or matches poorly,
+  a full-size SIMILARITY refinement (translation + turn + zoom: translation-only KLT drifted 1.35 px on a feature
+  turning 82 degrees, now 0.008 px), drift correction against the reference patch carried through the accumulated
+  turn / zoom (NCC 0.85+), confidence = NCC vs the last good patch, a symmetric forward-backward check (1 px), lost
+  frames (never keyed) with the last good patch kept, a widening search and the turn / zoom predicted across the gap,
+  strict re-acquisition (NCC 0.85+, unique peak or near the prediction), the track ends after 90 lost frames.
+- **Bake maths** (`src/core/tracking/trackBake.ts`): source <-> comp through the clip's resolved placement (the
+  renderer's quad formula), the source span + blended sampling for a clip's timing (speed / reverse / Time Remap /
+  freeze; Frame Mix or a flow bake = the in-between position), keys with offset keep / none / [dx, dy], two-point
+  rotation (unwrapped in frame order) + uniform scale through `matchMove.ts`, parent space, merge into existing keys.
+- **Job** (`src/engine/tracking/trackPointJob.ts`): decodes each source frame once with the export reader (upright,
+  up to 2048 px), forward from the reference and backward in forward-decoded chunks, maps every comp frame through
+  the real `resolveFrame`, `applyTrackResult` bakes a finished track, `mergeTrackResults` joins a forward and a
+  backward run.
+- **Store**: `editor.applyPointTrack(targetLayerId | null, keys, opts)` (one undo step: keys on a layer's position /
+  rotation / scale replacing that range, a separated position re-coupled first; or a new controller group layer
+  spanning the clip, selected).
+- **UI**: Inspector > Video > Track point (`ui/panels/tracker/TrackerPanel.tsx`: 1 / 2 points, feature / search
+  sizes, Track backward / forward with progress + Cancel, merged result summary with lost ranges + warnings, Apply to
+  New controller or a layer, keep offset, rotation / scale); the on-canvas `TrackerOverlay.tsx` (draggable crosshair
+  + feature / search boxes, the path green / red, points follow the track while scrubbing); clip menu > Video > Track
+  Point; the disabled Media Pool "Motion Tracking" item now adds the clip and opens the tracker. Session store
+  `store/tracker.ts` (not saved; the keys are).
+- **Agent / docs**: `agent.trackPoint(layerId, x, y, startFrame, endFrame, targetLayerId?, options?)` (60-minute MCP
+  timeout), feature `media.point-tracker` (browser-gated), `docs/IMPACT-TOOLKIT.md` B99 section, `mcp/AUTHORING.md`
+  pointer, recipe `track-attach`.
+- **Verification**: `verify:tracker` 19 checks; `gpu:tracker` 11 checks (synthetic clip through the MCP: 0.091 source
+  px forward / 0.120 backward, occluder frames exactly lost + re-acquired, a rendered marker within 0.4 comp px on a
+  rotated / scaled clip, two-point rotation within 0.085 degrees, speed 0.5, undo, `.ffx` byte-identical) + the
+  local founder run (muzzle tip comp 90-270: 180 / 181 tracked, lost only on the third shot's flash frame 258; found
+  that the camera drifts ~15 px left / 7 px down over that range, so the muzzle needs a track, not a fixed point).
+- **Deferred**: planar (4-corner) tracking + stabilize UI (the B27 maths is ready), a robust (IRLS) fit for partial
+  covers (a 40% cover biases up to ~0.6 px, recovers on clearing), 3D / corner-pinned clips map through their flat
+  placement (warned), the tracker session is not persisted.
 
 ## B100 - Depth from a single frame + depth plane ⬜ (browser)
 - **Delivers:** "Estimate depth" on an image or a video frame with a monocular depth model through transformers.js (e.g. Depth Anything V2 Small, Apache-2.0), baked to a depth-map image asset; a `scene3d` **depth plane** node: a subdivided grid displaced by the depth map and textured by an image asset OR a video layer's current frame (time-synced, honouring its clip timing / time remap), with discontinuity handling (cut or fade stretched triangles) so camera moves give real 2.5D parallax; a 2D "Depth Parallax" warp effect if cheap. UI + agent + docs.
