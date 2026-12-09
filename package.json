@@ -230,7 +230,8 @@
     "gpu:authoring-ergonomics": "node scripts/gpu-authoring-ergonomics.mjs",
     "gpu:scene3d": "node scripts/gpu-scene3d.mjs",
     "gpu:scene3d-kit": "node scripts/gpu-scene3d-kit.mjs",
-    "gpu:matte": "node scripts/gpu-matte.mjs"
+    "gpu:matte": "node scripts/gpu-matte.mjs",
+    "gpu:flow-bake": "node scripts/gpu-flow-bake.mjs"
   },
   "dependencies": {
     "@dimforge/rapier2d-compat": "^0.19.3",

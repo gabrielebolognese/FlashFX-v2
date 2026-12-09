@@ -4086,9 +4086,9 @@ export class WebGPURenderer {
     try {
       const bId = `${layerId}:fbw`;
       if (!this.frameSource) frameScheduler.reportVideoRequirement(bId, video.assetId, video.sourceFrameB, video.playbackRate);
-      if (this.videoTex.getCurrentFrameIndex(bId) !== video.sourceFrameB) {
+      if (this.videoTex.getCurrentFrameIndex(bId, video.assetId) !== video.sourceFrameB) {
         const bFrame = (this.frameSource ?? frameScheduler).getFrame(video.assetId, video.sourceFrameB);
-        if (bFrame) this.videoTex.uploadFrame(bId, video.sourceFrameB, bFrame);
+        if (bFrame) this.videoTex.uploadFrame(bId, video.sourceFrameB, bFrame, video.assetId);
       }
       const texA = this.videoTex.getTexture(layerId);
       const texB = this.videoTex.getTexture(bId);
@@ -4702,13 +4702,14 @@ export class WebGPURenderer {
         }
 
         const sourceFrame = video.sourceFrame;
-        const currentIdx = this.videoTex.getCurrentFrameIndex(vidLayer.id);
+        // B98: asset-aware, so a layer moving between its source and its flow-bake asset re-uploads.
+        const currentIdx = this.videoTex.getCurrentFrameIndex(vidLayer.id, video.assetId);
         if (this.frameSource) {
           // B68: export / render_frame. The exact frame comes from the run's own source (decoded
           // before this render); the preview scheduler is neither read nor told about it.
           if (currentIdx !== sourceFrame) {
             const exact = this.frameSource.getFrame(video.assetId, sourceFrame);
-            if (exact) this.videoTex.uploadFrame(vidLayer.id, sourceFrame, exact);
+            if (exact) this.videoTex.uploadFrame(vidLayer.id, sourceFrame, exact, video.assetId);
           }
         } else {
           // Report the exact resolved source frame so the scheduler prefetches from
@@ -4726,14 +4727,14 @@ export class WebGPURenderer {
               WebGPURenderer.PRESENT_MAX_DISTANCE
             );
             if (pick && pick.index !== currentIdx) {
-              this.videoTex.uploadFrame(vidLayer.id, pick.index, pick.frame);
+              this.videoTex.uploadFrame(vidLayer.id, pick.index, pick.frame, video.assetId);
             }
           } else if (currentIdx !== sourceFrame) {
             // Classic path: request the EXACT source frame; only upload when the texture doesn't already
             // hold it (avoids a redundant GPU copy every render while paused).
             const videoFrame = frameScheduler.getFrame(video.assetId, sourceFrame);
             if (videoFrame) {
-              this.videoTex.uploadFrame(vidLayer.id, sourceFrame, videoFrame);
+              this.videoTex.uploadFrame(vidLayer.id, sourceFrame, videoFrame, video.assetId);
             } else {
               // Exact frame not decoded yet: show the freshest decoded frame <= target (drop-to-newest)
               // instead of FREEZING, then upgrade to exact on a later tick. During a SCRUB allow ANY
@@ -4750,7 +4751,7 @@ export class WebGPURenderer {
                 maxDist
               );
               if (pick && pick.index !== currentIdx) {
-                this.videoTex.uploadFrame(vidLayer.id, pick.index, pick.frame);
+                this.videoTex.uploadFrame(vidLayer.id, pick.index, pick.frame, video.assetId);
               }
             }
           }

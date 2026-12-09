@@ -15,7 +15,7 @@ import { tutorialForSectionTitle } from '../tutorials/registry';
 import { MASK_REVEAL_KINDS, type MaskRevealKind } from '../../core/maskReveal';
 import { isPathMask, maskPathAt, resolveMaskFeathers, setMaskVertexFeather, toggleMaskPathKeyframe } from '../../core/maskPath';
 import type { TrackMatteMode } from '../../core/trackMatte';
-import type { MaskMode, RefineEdge } from '../../core/types';
+import type { MaskMode, RefineEdge, VideoFlowBake } from '../../core/types';
 import { replaceSpansText } from '../../core/textRuns';
 import type { ShapeLayer, TextLayer, VideoLayer, ImageLayer, AdjustmentLayer, AudioLayer, ParticleLayer, GenerativePatternLayer, CameraLayer, AnimationItemLayer, LottieIconLayer, AnimatableProperty, Vec2, Vec4, RectangleShape, CircleShape, StarShape, PolygonShape, MotionPathAnchor, MotionPathLoop, Mask, MaskType, Layer, LayerShadow, LayerGlow, LayerBlur, BlurType, GlowMode, LayoutObjectLayer, LayoutContainerLayer, TextSpanStyle, TextLayoutConfig, TextGradientFill, ShapeModifierType, BlendMode, Scene3DLayer } from '../../core/types';
 import { BLEND_MODES, BLEND_MODE_META, BLENDABLE_LAYER_TYPES, isLayerBlendRendered } from '../../core/effects/blendModes';
@@ -41,11 +41,12 @@ import { MASK_MODES } from '../../core/maskCoverage';
 import { DEFAULT_REFINE_EDGE, REFINE_RADIUS_MIN, REFINE_RADIUS_MAX } from '../../core/refineEdge';
 import { getMotionBlur } from '../../core/layerSwitches';
 import { DEFAULT_CONSTRAINTS, type ReframeAxisMode } from '../../core/reframe';
-import { Diamond, PersonStanding, Route, Trash2, Wand2, Sliders, Sparkles, Square, Circle, Star, Hexagon, Zap, Scissors, Moon, Layers, Type, Frame, Copy, ChevronUp, ChevronDown, Eye, EyeOff, Plus, Repeat, Link2, Atom, Grid3x3, Aperture, Code2, SlidersHorizontal, Palette, Loader2, Boxes, Box, RotateCcw, Lock, Unlock, Upload, Captions, Crop, ShieldAlert, ScanLine, Feather, PenTool } from 'lucide-react';
+import { Diamond, PersonStanding, Waves, Route, Trash2, Wand2, Sliders, Sparkles, Square, Circle, Star, Hexagon, Zap, Scissors, Moon, Layers, Type, Frame, Copy, ChevronUp, ChevronDown, Eye, EyeOff, Plus, Repeat, Link2, Atom, Grid3x3, Aperture, Code2, SlidersHorizontal, Palette, Loader2, Boxes, Box, RotateCcw, Lock, Unlock, Upload, Captions, Crop, ShieldAlert, ScanLine, Feather, PenTool } from 'lucide-react';
 import { DragInput } from '../components/DragInput';
 import { useAgentBuildStore } from '../agent-build/agentBuildStore';
 import { useSilenceStore } from '../../store/silenceStripper';
 import { useSilhouetteMatteStore } from '../../store/silhouetteMatte';
+import { useFlowBakeStore } from '../../store/flowBake';
 import { BackgroundPanel } from './BackgroundPanel';
 import { ParticlePanel } from './ParticlePanel';
 import { ProceduralPanel } from './ProceduralPanel';
@@ -1351,6 +1352,32 @@ function StripSilenceButton({ layerId }: { layerId: string }) {
   );
 }
 
+/** B98: optical-flow slow motion: the bake in use (source range + factor, remove) and the Bake flow frames modal. */
+function FlowBakeRow({ layerId, bake }: { layerId: string; bake: VideoFlowBake | undefined }) {
+  const show = useFlowBakeStore((s) => s.show);
+  const setVideoFlowBake = useEditorStore((s) => s.setVideoFlowBake);
+  return (
+    <div className="mt-1 space-y-1">
+      {bake && (
+        <div className="flex items-center gap-1">
+          <label className="text-caption text-slate-500 w-14 flex-shrink-0">Flow</label>
+          <span className="flex-1 text-caption text-slate-400 truncate" title="Inside this source range the clip shows the baked in-between frames">src {bake.startFrame}-{bake.endFrame} x{bake.factor}</span>
+          <button onClick={() => setVideoFlowBake(layerId, null)} title="Remove the flow frames (the asset stays in the media pool)" className="p-0.5 rounded text-slate-500 hover:text-red-300">
+            <Trash2 size={10} />
+          </button>
+        </div>
+      )}
+      <button
+        onClick={() => show(layerId)}
+        className="w-full flex items-center justify-center gap-1.5 py-1.5 rounded bg-surface-3 hover:bg-surface-4 text-caption text-slate-300 hover:text-accent-hover transition-colors"
+      >
+        <Waves size={11} className="text-accent-hover" />
+        {bake ? 'Bake flow frames again' : 'Bake flow frames'}
+      </button>
+    </div>
+  );
+}
+
 /** B97: Create Silhouette Matte (an ML person / subject matte baked from the clip, set as its track matte). */
 function SilhouetteMatteButton({ layerId }: { layerId: string }) {
   const show = useSilhouetteMatteStore((s) => s.show);
@@ -1843,7 +1870,7 @@ function VideoProperties({
                   <button
                     key={val}
                     onClick={() => updateLayerProperty(layer.id, 'video.retimeInterp', val)}
-                    title={val === 'flow' ? 'Motion-estimated slow-mo (GPU pass browser-verified; currently previews as Mix)' : 'Linear cross-dissolve between the two source frames'}
+                    title={val === 'flow' ? 'Live per-pixel motion warp between the two source frames (quick, approximate; for clean slow motion use Bake flow frames below)' : 'Linear cross-dissolve between the two source frames'}
                     className={`flex-1 text-[9px] py-1 transition-colors ${active ? 'bg-accent-wash text-accent-hover' : 'bg-surface-2 text-slate-400 hover:text-slate-200 hover:bg-surface-3'}`}
                   >
                     {name}
@@ -1879,6 +1906,7 @@ function VideoProperties({
           precision={2}
         />
         <StripSilenceButton layerId={layer.id} />
+        <FlowBakeRow layerId={layer.id} bake={video.flowBake} />
         <SilhouetteMatteButton layerId={layer.id} />
       </div>
     </Section>

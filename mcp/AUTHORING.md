@@ -472,6 +472,15 @@ Never leave real motion on linear (the default for `addKeyframe`), except progre
   white-on-black silhouette for glows, echoes or a portal: `editor.setTrackMatte { layerId: other, mode: "luma",
   matteLayerId }`. Set the clip's speed / trims / Time Remap BEFORE baking: the matte copies them. Recipe
   `silhouette-cutout` (cutout or portal). Details: `docs/IMPACT-TOOLKIT.md`.
+- **Slow motion with real in-between frames (B98).** `agent.setTimeRemap { layerId, keys: [{ frame, sourceFrame |
+  seconds, ease? }] }` writes a clip's whole Time Remap in one undo step (two keys 50 comp frames apart over 10
+  source frames = 5x slow motion; `keys: null` removes it). `agent.bakeFlowFrames { layerId, options?: { startFrame,
+  endFrame, factor: 2..16 | "auto", quality: "draft" | "standard" | "high" } }` then interpolates every source frame
+  pair the clip shows there (dense optical flow, occlusion-aware, no model, about 1 to 2 s per pair) into a
+  slow-motion asset the clip draws wherever its source position falls in the baked range (render_frame and export
+  too). factor "auto" matches the slowest stretch (5x -> 5). Turn Frame Mix on (`video.frameBlend`) for eased
+  ramps: it cross-dissolves between baked frames. Re-time first, bake second; `editor.setVideoFlowBake { layerId,
+  bake: null }` drops the bake. Recipe `flow-slowmo`. Details: `docs/IMPACT-TOOLKIT.md`.
 - **Effects on text and shapes (B57).** `agent.applyLayerEffects { layerId, effects: [{ effect, params? }], mode? }`
   puts an effect stack on any visual layer. A text / shape layer is first nested in a precomp
   (it stays editable inside: `editor.enterPrecomp { compositionId }`), and the stack runs on the precomp

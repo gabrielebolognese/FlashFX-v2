@@ -77,6 +77,8 @@ import { planPromptBox, type PromptBoxSpec } from '../animation-templates/prompt
 import { pickSourceSlot } from '../cloner/sources';
 import { generateSfxAsset, extractAudioSegmentAsset, renderClipAudioAsset, type GenerateSfxRequest } from '../engine/audio/audioAssets';
 import { runSilhouetteMatte } from '../engine/matte/silhouetteMatteJob';
+import { runFlowBake } from '../engine/flow/flowBakeJob';
+import { isFlowQuality, FLOW_QUALITIES } from '../core/flow/flowBake';
 import { DEFAULT_MATTE_MODEL, MATTE_MODEL_IDS, isMatteApplyMode, isMatteModelId, type MatteApplyMode, type MatteModelId } from '../core/matte/silhouetteMatte';
 import { placementForHit, isSfxKind, SFX_KINDS } from '../core/audio/sfxSynth';
 import { videoAudioPlan, videoLayerAudioTiming, planSourceSecondsAt } from '../core/audio/videoAudio';
@@ -1316,6 +1318,68 @@ const HELPERS: Record<AgentHelperMethod, (...args: unknown[]) => unknown> = {
       maxSize: num('maxSize'),
       name: typeof o.name === 'string' ? o.name : undefined,
     });
+  },
+
+  setTimeRemap: (layerId, keys) => {
+    // B98: the whole Time Remap curve in one undo step (editor.setTimeRemapKeys), keys in comp frames with the
+    // source time as seconds or a source frame index.
+    if (typeof layerId !== 'string' || !layerId) throw new Error('"layerId" must be a video layer id');
+    const layer = useEditorStore.getState().composition.layers.find((l) => l.id === layerId);
+    if (!layer) throw new Error(`no layer "${layerId}" (agent.getState lists layers)`);
+    if (layer.type !== 'video') throw new Error(`"${layer.name}" is a ${layer.type} layer: Time Remap needs a video layer`);
+    const fps = layer.video.sourceFrameRate || 30;
+    if (keys === null) {
+      useEditorStore.getState().setTimeRemapKeys(layerId, null);
+      return { layerId, keys: 0, sourceFrames: null, fps };
+    }
+    if (!Array.isArray(keys) || keys.length === 0) throw new Error('"keys" must be a non-empty array of { frame, seconds | sourceFrame, ease? } (or null to remove the remap)');
+    const specs: KeyframeSpec[] = keys.map((raw, i) => {
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error(`keys[${i}] must be an object { frame, seconds | sourceFrame, ease? }`);
+      const k = raw as Record<string, unknown>;
+      for (const name of Object.keys(k)) if (!['frame', 'seconds', 'sourceFrame', 'ease'].includes(name)) throw new Error(`keys[${i}]: unknown field "${name}" (fields: frame, seconds, sourceFrame, ease)`);
+      if (typeof k.frame !== 'number' || !Number.isFinite(k.frame)) throw new Error(`keys[${i}].frame must be a comp frame number`);
+      const hasS = k.seconds !== undefined && k.seconds !== null;
+      const hasF = k.sourceFrame !== undefined && k.sourceFrame !== null;
+      if (hasS === hasF) throw new Error(`keys[${i}] needs exactly one of seconds / sourceFrame`);
+      const v = hasS ? k.seconds : k.sourceFrame;
+      if (typeof v !== 'number' || !Number.isFinite(v) || v < 0) throw new Error(`keys[${i}].${hasS ? 'seconds' : 'sourceFrame'} must be a number >= 0`);
+      return { frame: k.frame, value: hasS ? v : v / fps, ...(k.ease !== undefined ? { ease: k.ease as KeyframeSpec['ease'] } : {}) };
+    });
+    useEditorStore.getState().setTimeRemapKeys(layerId, specs);
+    const secs = specs.map((s) => s.value as number);
+    return { layerId, keys: specs.length, sourceFrames: [Math.floor(Math.min(...secs) * fps + 1e-6), Math.floor(Math.max(...secs) * fps + 1e-6)], fps };
+  },
+
+  bakeFlowFrames: async (layerId, options) => {
+    // B98: the same job as Inspector > Video > Bake flow frames (engine/flow/flowBakeJob.ts).
+    const projectId = requireActiveProjectId();
+    if (typeof layerId !== 'string' || !layerId) throw new Error('"layerId" must be a video layer id');
+    if (options !== undefined && options !== null && (typeof options !== 'object' || Array.isArray(options))) throw new Error('"options" must be an object');
+    const o = (options ?? {}) as Record<string, unknown>;
+    const known = ['startFrame', 'endFrame', 'sourceStart', 'sourceEnd', 'factor', 'quality', 'name', 'apply'];
+    for (const k of Object.keys(o)) if (!known.includes(k)) throw new Error(`unknown option "${k}" (options: ${known.join(', ')})`);
+    for (const k of ['startFrame', 'endFrame', 'sourceStart', 'sourceEnd']) {
+      if (o[k] !== undefined && o[k] !== null && (typeof o[k] !== 'number' || !Number.isFinite(o[k] as number))) throw new Error(`"${k}" must be a number`);
+    }
+    if (o.factor !== undefined && o.factor !== null && o.factor !== 'auto' && (typeof o.factor !== 'number' || !Number.isInteger(o.factor) || o.factor < 2 || o.factor > 16)) throw new Error('"factor" must be an integer from 2 to 16, or "auto"');
+    if (o.quality !== undefined && o.quality !== null && !isFlowQuality(o.quality)) throw new Error(`"quality" must be one of ${FLOW_QUALITIES.join(', ')}`);
+    if (o.name !== undefined && o.name !== null && typeof o.name !== 'string') throw new Error('"name" must be a string');
+    if (o.apply !== undefined && typeof o.apply !== 'boolean') throw new Error('"apply" must be a boolean');
+    const layer = useEditorStore.getState().composition.layers.find((l) => l.id === layerId);
+    if (!layer) throw new Error(`no layer "${layerId}" (agent.getState lists layers)`);
+    if (layer.type !== 'video') throw new Error(`"${layer.name}" is a ${layer.type} layer: flow frames need a video layer`);
+    const num = (k: string): number | undefined => (typeof o[k] === 'number' ? (o[k] as number) : undefined);
+    const result = await runFlowBake({
+      layerId, projectId,
+      compStart: num('startFrame'), compEnd: num('endFrame'),
+      sourceStart: num('sourceStart'), sourceEnd: num('sourceEnd'),
+      factor: typeof o.factor === 'number' ? o.factor : 'auto',
+      quality: isFlowQuality(o.quality) ? o.quality : undefined,
+      name: typeof o.name === 'string' ? o.name : undefined,
+      apply: o.apply !== false,
+    });
+    if (playbackController.getRenderer()) playbackController.renderCurrentFrame();
+    return result;
   },
 
   importFont: async (data, fileName, family, weight, style) => {

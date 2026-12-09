@@ -94,8 +94,9 @@ function fromRun(r) {
 }
 
 /** Actions that legitimately run for minutes (B97: a silhouette matte bake segments every source frame with an
- *  ML model) get a long timeout; everything else keeps the session default (2 min). */
-const LONG_ACTION_TIMEOUT_MS = { 'agent.createSilhouetteMatte': 3_600_000 };
+ *  ML model; B98: a flow bake interpolates every source frame pair) get a long timeout; everything else keeps the
+ *  session default (2 min). */
+const LONG_ACTION_TIMEOUT_MS = { 'agent.createSilhouetteMatte': 3_600_000, 'agent.bakeFlowFrames': 3_600_000 };
 const actionTimeout = (actionId) => LONG_ACTION_TIMEOUT_MS[actionId] ?? 120000;
 
 const resolveRef = (value, results) => {

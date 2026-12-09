@@ -75,6 +75,7 @@ import { computeContainerLayout } from '../layout/containerEngine';
 import { asPropValue, evaluateKeyframed } from './keyframeEval';
 import { effectiveShutterAngle, shutterPhaseFraction, motionBlurBetween } from './shutter';
 import { linearSourceSeconds, sourceFrameFromSeconds, frameBlendSplit } from './timeRemap';
+import { flowBakeFrames } from './flow/flowBake';
 import { applyResolvedModifiers, evalPathKeyframes, repeaterTransforms, type ResolvedShapeModifier, type RepeaterCopy } from './shapeModifiers';
 import { expressionManager } from '../expressions/manager';
 import type { ExpressionContext, KeyframeData } from '../expressions/types';
@@ -847,21 +848,44 @@ function resolveTextLayer(layer: TextLayer, frame: number, getStyle?: StyleLooku
   return resolved;
 }
 
-function resolveVideoLayer(layer: VideoLayer, frame: number, compositionFrameRate: number): ResolvedVideo | null {
+/** The source time in SECONDS a video layer shows at a comp frame (Time Remap or the constant-rate mapping), or
+ *  null when the clip is frozen on a source frame. */
+function videoSourceSeconds(layer: VideoLayer, frame: number, compositionFrameRate: number): number | null {
+  const v = layer.video;
+  if (v.freezeSourceFrame != null && !v.timeRemap) return null;
+  // Animated Time Remap (curve value = source seconds) supersedes playbackRate/reversed/freeze;
+  // otherwise the classic constant-rate mapping.
+  return v.timeRemap
+    ? evaluateNumber(v.timeRemap, frame)
+    : linearSourceSeconds(frame, layer.inPoint, layer.outPoint, v.startOffset, compositionFrameRate, v.playbackRate, !!v.reversed);
+}
+
+function resolveVideoLayer(layer: VideoLayer, frame: number, compositionFrameRate: number, useFlowBake = true): ResolvedVideo | null {
   const v = layer.video;
   const totalSourceFrames = Math.round(v.sourceDuration * v.sourceFrameRate);
   let clampedFrame: number;
   let sourceFrameB: number | undefined;
   let blendMix: number | undefined;
-  if (v.freezeSourceFrame != null && !v.timeRemap) {
+  const seconds = videoSourceSeconds(layer, frame, compositionFrameRate);
+  if (seconds == null) {
     // Freeze pins the whole clip to one source frame (captured at the playhead). No blend.
-    clampedFrame = Math.max(0, Math.min(Math.floor(v.freezeSourceFrame), Math.max(0, totalSourceFrames - 1)));
+    clampedFrame = Math.max(0, Math.min(Math.floor(v.freezeSourceFrame ?? 0), Math.max(0, totalSourceFrames - 1)));
   } else {
-    // Animated Time Remap (curve value = source seconds) supersedes playbackRate/reversed/freeze;
-    // otherwise the classic constant-rate mapping.
-    const seconds = v.timeRemap
-      ? evaluateNumber(v.timeRemap, frame)
-      : linearSourceSeconds(frame, layer.inPoint, layer.outPoint, v.startOffset, compositionFrameRate, v.playbackRate, !!v.reversed);
+    // B98: inside a baked flow range the clip draws the bake asset's in-between frame (frame-mixed between bake
+    // frames when Frame Mix is on); everywhere else the source path below, unchanged.
+    const baked = useFlowBake && v.flowBake ? flowBakeFrames(v.flowBake, seconds * v.sourceFrameRate, !!v.frameBlend) : null;
+    if (baked && v.flowBake) {
+      return {
+        assetId: v.flowBake.assetId,
+        sourceFrame: baked.frameA,
+        sourceWidth: v.sourceWidth,
+        sourceHeight: v.sourceHeight,
+        playbackRate: v.playbackRate,
+        playbackMode: v.playbackMode,
+        proxyScale: v.proxyScale,
+        ...(baked.frameB != null ? { sourceFrameB: baked.frameB, blendMix: baked.mix, interp: 'mix' as const } : {}),
+      };
+    }
     if (v.frameBlend) {
       const split = frameBlendSplit(seconds, v.sourceFrameRate, totalSourceFrames);
       clampedFrame = split.frameA;
@@ -883,10 +907,20 @@ function resolveVideoLayer(layer: VideoLayer, frame: number, compositionFrameRat
   };
 }
 
-/** B97: the source frame index a video layer shows at a comp frame (exactly what the resolver draws; a
- *  frame-blended clip's frame A). Used to find the source range a silhouette matte bake needs. */
+/** B97: the SOURCE frame index a video layer shows at a comp frame (what the resolver draws from the source; a
+ *  frame-blended clip's frame A; a flow bake is ignored). Used to find the source range a matte bake needs. */
 export function videoLayerSourceFrame(layer: VideoLayer, frame: number, compositionFrameRate: number): number {
-  return resolveVideoLayer(layer, frame, compositionFrameRate)?.sourceFrame ?? 0;
+  return resolveVideoLayer(layer, frame, compositionFrameRate, false)?.sourceFrame ?? 0;
+}
+
+/** B98: the fractional source position (source frames, clamped into the source) a video layer shows at a comp
+ *  frame: the range and speed a flow bake needs. A frozen clip returns its frozen frame. */
+export function videoLayerSourcePosition(layer: VideoLayer, frame: number, compositionFrameRate: number): number {
+  const v = layer.video;
+  const last = Math.max(0, Math.round(v.sourceDuration * v.sourceFrameRate) - 1);
+  const seconds = videoSourceSeconds(layer, frame, compositionFrameRate);
+  const pos = seconds == null ? Math.floor(v.freezeSourceFrame ?? 0) : seconds * v.sourceFrameRate;
+  return Number.isFinite(pos) ? Math.max(0, Math.min(last, pos)) : 0;
 }
 
 // B60: the cloner's per-instance source ids (absent / empty = the single sourceRef layer, as before), the

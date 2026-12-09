@@ -5,7 +5,7 @@ import { buildMaskReveal, type MaskRevealKind } from '../core/maskReveal';
 import { insertPointOnSegment, applyVertexType } from '../core/pathVertexOps';
 import { pathMaskFromComp } from '../core/maskPath';
 import type { TrackMatteMode } from '../core/trackMatte';
-import type { LayerEffect, RefineEdge, ImageLayer, AdjustmentLayer, PrecompLayer, VideoLayer, TextSpanStyle, BlendMode, Scene3DLayer } from '../core/types';
+import type { LayerEffect, RefineEdge, ImageLayer, AdjustmentLayer, PrecompLayer, VideoLayer, TextSpanStyle, BlendMode, Scene3DLayer, VideoFlowBake } from '../core/types';
 import { toMatteLayer } from '../core/matte/silhouetteMatte';
 import { getEffectDefByType } from '../core/effects/effectRegistry';
 import { BLEND_MODES, BLENDABLE_LAYER_TYPES } from '../core/effects/blendModes';
@@ -77,6 +77,7 @@ import { outlineFromSpec, polygonOutline, type OutlineResult, type OutlineSpec }
 import { evalPathKeyframes } from '../core/shapeModifiers';
 import { animPropTarget, canonicalKeyframePath, createAnimProp, staticValueFor } from '../core/animProps';
 import { identityRemapSeconds } from '../core/timeRemap';
+import { sanitizeFlowBake } from '../core/flow/flowBake';
 import { generatePresetKeyframes, getPresetById, type PresetContext } from '../core/animationPresets';
 import { getDescendants, getWorldPosition } from '../core/sceneGraph';
 import { buildPrecompose } from '../core/precompose';
@@ -888,6 +889,18 @@ interface EditorState {
   exponentialScaleKeyframes: (layerId: string, targets: KeyframeTarget[]) => void;
   /** Enable/disable animated Time Remap on a video layer (seeds an identity source-time curve; motion-preserving). */
   setVideoTimeRemap: (layerId: string, enabled: boolean) => void;
+  /**
+   * B98: write a video layer's whole Time Remap curve in ONE undo step: `keys` = [{ frame (comp), value (source
+   * SECONDS), ease? }] (KeyframeSpec eases), creating the remap property when the clip has none; null removes the
+   * remap (the clip goes back to its constant speed). Throws on a non-video layer, an empty list or a bad value.
+   */
+  setTimeRemapKeys: (layerId: string, keys: KeyframeSpec[] | null) => void;
+  /**
+   * B98: attach a baked optical-flow slow-motion asset to a video layer (core/flow/flowBake.ts; the resolver then
+   * draws it wherever the clip's source position falls inside startFrame..endFrame), or null to remove it. One
+   * undo step. Returns false for a missing / non-video layer or an invalid bake.
+   */
+  setVideoFlowBake: (layerId: string, bake: VideoFlowBake | null) => boolean;
   bakeKeyframes: (layerId: string, targets: KeyframeTarget[]) => void;
   distributeKeyframes: (layerId: string, targets: KeyframeTarget[]) => void;
   setKeyframeTangentMode: (layerId: string, targets: KeyframeTarget[], mode: TangentMode) => void;
@@ -4614,7 +4627,11 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     // once doesn't over-release the audio refcount.
     const survivingVideoAssetIds = new Set<string>();
     for (const l of composition.layers) {
-      if (l.type === 'video' && !idsToRemove.has(l.id)) survivingVideoAssetIds.add(l.video.assetId);
+      if (l.type === 'video' && !idsToRemove.has(l.id)) {
+        survivingVideoAssetIds.add(l.video.assetId);
+        // B98: a surviving clip's flow bake asset is still drawn inside its range.
+        if (l.video.flowBake) survivingVideoAssetIds.add(l.video.flowBake.assetId);
+      }
     }
     const tornDownAssetIds = new Set<string>();
     for (const id of idsToRemove) {
@@ -5501,6 +5518,50 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     if (!did) return;
     const newComp = { ...composition, layers: newLayers };
     exec({ label: enabled ? 'Enable Time Remap' : 'Disable Time Remap', execute: () => set({ composition: newComp }), undo: () => set({ composition: oldComp }) });
+  },
+
+  setTimeRemapKeys: (layerId, keys) => {
+    const { composition } = get();
+    const layer = composition.layers.find((l) => l.id === layerId);
+    if (!layer) throw new Error(`no layer with id "${layerId}"`);
+    if (layer.type !== 'video') throw new Error(`"${layer.name}" is a ${layer.type} layer: Time Remap needs a video layer`);
+    let video: VideoLayer['video'];
+    if (keys === null) {
+      if (!layer.video.timeRemap) return;
+      video = { ...layer.video };
+      delete video.timeRemap;
+    } else {
+      if (!Array.isArray(keys) || keys.length === 0) throw new Error('keys must be a non-empty array of { frame, value (source seconds), ease? }, or null to remove the remap');
+      for (const k of keys) {
+        if (!k || typeof k !== 'object' || typeof k.value !== 'number' || !Number.isFinite(k.value) || k.value < 0) throw new Error('every key needs a value: the source time in seconds (>= 0)');
+      }
+      const kfs = buildKeyframesFromSpecs(keys, { expected: 'number', existing: [], merge: false });
+      const base = layer.video.timeRemap ?? createProperty('Time Remap', 'number', kfs[0].value as number);
+      video = { ...layer.video, timeRemap: { ...base, defaultValue: kfs[0].value as number, keyframes: kfs } };
+    }
+    const oldComp = composition;
+    const newComp = { ...composition, layers: composition.layers.map((l) => (l.id === layerId ? ({ ...layer, video } as Layer) : l)) };
+    exec({ label: keys === null ? 'Disable Time Remap' : 'Set Time Remap', execute: () => set({ composition: newComp }), undo: () => set({ composition: oldComp }) });
+  },
+
+  setVideoFlowBake: (layerId, bake) => {
+    const { composition } = get();
+    const layer = composition.layers.find((l) => l.id === layerId);
+    if (!layer || layer.type !== 'video') return false;
+    let video: VideoLayer['video'];
+    if (bake === null) {
+      if (!layer.video.flowBake) return true;
+      video = { ...layer.video };
+      delete video.flowBake;
+    } else {
+      const clean = sanitizeFlowBake(bake);
+      if (!clean) return false;
+      video = { ...layer.video, flowBake: clean };
+    }
+    const oldComp = composition;
+    const newComp = { ...composition, layers: composition.layers.map((l) => (l.id === layerId ? ({ ...layer, video } as Layer) : l)) };
+    exec({ label: bake === null ? 'Remove Flow Frames' : 'Use Flow Frames', execute: () => set({ composition: newComp }), undo: () => set({ composition: oldComp }) });
+    return true;
   },
 
   reverseKeyframeValues: (layerId, targets) => {

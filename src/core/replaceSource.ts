@@ -58,5 +58,8 @@ export function applyReplaceSource(layer: Layer, source: ReplaceSource): Layer {
   } else {
     map['compositionId'] = source.compositionId;
   }
-  return applyOverrides(layer, map);
+  const out = applyOverrides(layer, map);
+  // B98: a flow bake interpolates the OLD footage; a new source drops it (applyOverrides returned a deep clone).
+  if (out.type === 'video' && out.video.flowBake && layer.type === 'video' && layer.video.assetId !== out.video.assetId) delete out.video.flowBake;
+  return out;
 }

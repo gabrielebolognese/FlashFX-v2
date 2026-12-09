@@ -81,6 +81,10 @@ function remapLayerAssetId(layer: Layer, assetIdMap: Map<string, string>): void 
   if (layer.type === 'video') {
     const mapped = assetIdMap.get(layer.video.assetId);
     if (mapped) layer.video.assetId = mapped;
+    // B98: the flow bake is its own asset in the bundle.
+    const bake = layer.video.flowBake;
+    const mappedBake = bake ? assetIdMap.get(bake.assetId) : undefined;
+    if (bake && mappedBake) layer.video.flowBake = { ...bake, assetId: mappedBake };
   } else if (layer.type === 'image') {
     const mapped = assetIdMap.get(layer.image.assetId);
     if (mapped) layer.image.assetId = mapped;

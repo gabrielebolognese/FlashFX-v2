@@ -1,0 +1,48 @@
+{
+  "id": "flow-slowmo",
+  "name": "Optical-flow slow motion (Time Remap + baked in-between frames)",
+  "category": "accent",
+  "description": "Slow a stretch of a video clip down with REAL in-between frames: a Time Remap maps the comp range start..end onto the source frames sourceFrom..sourceTo (agent.setTimeRemap, one undo step), then agent.bakeFlowFrames interpolates every source frame pair in that span with dense optical flow (forward + backward, occlusion-aware) into a slow-motion asset the clip uses inside the range, so a 5x slow-down shows a new frame on every comp frame instead of repeating each source frame five times. The length is (sourceTo - sourceFrom) x slowdown frames when the clip's source rate equals the comp rate. The clip must already cover start..end (agent.setClipTiming). Slow: about 1 to 2 s per source frame pair. Ease the entry with ease (e.g. 'expoOut' ramps from fast into the slow part).",
+  "source": [
+    "Impact track brief (Dec 2026): the shot slows into the impact (source frames ~165-180 slowed 5x) without stutter (B98)",
+    "r05 impact / boom moment: the hit lands and the energy eases out (TASTE.md 3), here as time itself slowing around the hit"
+  ],
+  "taste": [
+    "TASTE.md 3 Timing (fast in, slow out)"
+  ],
+  "params": {
+    "layerId": { "type": "layerId", "description": "The video clip to slow down." },
+    "sourceFrom": { "type": "integer", "default": 0, "min": 0, "description": "First source frame (decoder index) of the slowed span, shown at start." },
+    "sourceTo": { "type": "integer", "default": 15, "min": 1, "description": "Last source frame of the slowed span, shown at end." },
+    "slowdown": { "type": "number", "default": 5, "min": 1, "max": 16, "description": "How many times slower than real time (sets the length; the bake factor follows automatically)." },
+    "ease": { "type": "string", "default": "linear", "description": "Ease of the remap from start to end: linear (constant slow motion), or a named ease (expoOut, cubicInOut, ...) for a speed ramp." },
+    "quality": { "type": "enum", "enum": ["draft", "standard", "high"], "default": "standard", "description": "Flow grid: draft 360 px, standard 640 px, high 1280 px on the long side." },
+    "frameMix": { "type": "boolean", "default": true, "description": "Frame Mix on: a cross-dissolve between baked frames, so an eased (uneven) slow-down stays smooth." }
+  },
+  "length30": "max(2, (sourceTo - sourceFrom) * slowdown)",
+  "checkFrames30": ["0", "round((sourceTo - sourceFrom) * slowdown / 2)"],
+  "clip": false,
+  "lets": {},
+  "steps": [
+    {
+      "id": "remap",
+      "action": "agent.setTimeRemap",
+      "args": { "layerId": "{{layerId}}", "keys": [
+        { "frame": "{{start}}", "sourceFrame": "{{sourceFrom}}", "ease": "{{ease}}" },
+        { "frame": "{{end}}", "sourceFrame": "{{sourceTo}}" }
+      ] }
+    },
+    {
+      "when": "frameMix",
+      "action": "editor.updateLayerProperty",
+      "args": { "layerId": "{{layerId}}", "path": "video.frameBlend", "value": true }
+    },
+    {
+      "id": "bake",
+      "action": "agent.bakeFlowFrames",
+      "args": { "layerId": "{{layerId}}", "options": { "startFrame": "{{start}}", "endFrame": "{{end}}", "quality": "{{quality}}" } }
+    }
+  ],
+  "returns": { "layerId": "{{layerId}}", "assetId": "{{@bake.result.assetId}}", "factor": "{{@bake.result.factor}}", "frames": "{{@bake.result.totalFrames}}" },
+  "example": { "params": { "layerId": "clip_1", "sourceFrom": 165, "sourceTo": 180, "slowdown": 5 }, "startFrame": 0 }
+}

@@ -158,8 +158,8 @@ The implementation plan for [`AFTER-EFFECTS-PREMIUM-FEATURES.md`](./AFTER-EFFECT
 | B95 | Impact track: Scene3D GPU render (depth + MSAA mesh pass, lighting, premultiplied composite) | ✅ (browser; headless-GPU verified, `gpu:scene3d` 39/39 + `verify:scene3d-render` 17; review fixes: masks + corner pin on a scene; in-app eyeball owed) | **heavy** |
 | B96 | Impact track: Scene3D content kit - low-poly humanoid + pose rig, rifle, casing physics, extruded 3D text, debris, muzzle flash | ✅ (headless-GPU verified, `gpu:scene3d-kit` 23/23 + `verify:scene3d-kit` 25; in-app eyeball owed) | **heavy** |
 | B97 | Impact track: video matting - person silhouette matte bake + one-click track matte (supersedes B79) | ✅ (browser; headless-GPU verified, `gpu:matte` 12/12 + `verify:matte-bake` 15; founder clip run local; in-app eyeball owed) | **heavy** |
-| B98 | Impact track: optical-flow slow motion - dense flow + interpolated-frame bake used by time remap | ⬜ (browser) ▶ **next** | **heavy** |
-| B99 | Impact track: point tracker - track a point, bake to keyframes / match-move (supersedes B27-track) | ⬜ (browser) | **heavy** |
+| B98 | Impact track: optical-flow slow motion - dense flow + interpolated-frame bake used by time remap | ✅ (browser; headless-GPU verified, `gpu:flow-bake` 11/11 + `verify:optical-flow` 21; founder clip run local; in-app eyeball owed) | **heavy** |
+| B99 | Impact track: point tracker - track a point, bake to keyframes / match-move (supersedes B27-track) | ⬜ (browser) ▶ **next** | **heavy** |
 | B100 | Impact track: depth from a single frame + Scene3D depth plane (2.5D parallax) | ⬜ (browser) | **heavy** |
 | B101 | Impact track: fracture / shatter render (supersedes B23-render) | ⬜ (browser) | medium |
 | PB1 | Playback: decoded-frame LRU on the mediabunny path (backward/oscillating scrubs hit the cache instead of re-walking the GOP) | ✅ | medium |
@@ -1626,11 +1626,56 @@ Source: the founder's brief (2026-12-08) for a 10 s vertical "impact" video (108
   frames per bake. No GPU (WGSL) work: the matte composites through the existing track-matte path, so no pinned
   renderer comparison was needed.
 
-## B98 - Optical-flow slow motion ⬜ (browser)
+## B98 - Optical-flow slow motion ✅ (browser; headless-GPU verified, in-app eyeball owed)
 - **Delivers:** real frame interpolation: dense optical flow (pyramidal Lucas-Kanade or equivalent, forward + backward, occlusion-aware blend) over decoded frames (GPU compute or a worker), producing an **interpolated high-frame-rate asset for a source range** (e.g. 4x / 8x between source frames N..M), baked once and persisted. A video layer's time remap then samples real in-between frames (a `retimeInterp: 'flowBake'` mode, or automatic when a bake covers the range). `render_frame` and export identical. Whitelist time remap for agents (`agent.setTimeRemap(layerId, keys)` over `setVideoTimeRemap` + `setKeyframes`). Fix the stale "previews as Mix" tooltip; keep the live per-pixel warp as the fallback. Inspector video-section UI, agent action, docs.
 - **Depends on:** nothing.
 - **Perf weight:** heavy.
 - **Verification:** gates + `verify:optical-flow` extended (synthetic translation / rotation: flow error < 0.5 px, interpolated mid-frame PSNR vs ground truth, occlusion handling) + a browser bake on a synthetic clip + a local founder-clip run (source frames ~165-180 slowed 5x) with notes.
+
+**Delivered (Dec 2026):**
+- **Pure flow core** (`src/core/flow/`, no model, deterministic, runs in workers and in node):
+  - `denseFlow.ts`: pyramidal Lucas-Kanade with iterative warping (Gaussian window, Catmull-Rom warp, per-pixel
+    residual check that reverts a level's update where it made things worse, off-image samples do not vote, 3x3
+    median), forward + backward fields sharing the pyramids, two motion-boundary passes (PatchMatch-style
+    neighbour-vector selection where vectors disagree), forward-backward consistency.
+  - `frameInterp.ts`: occlusion masks from the consistency error, occluded pixels take the most similar visible
+    neighbour's vector when decisive, soft splatting of the intermediate flow from both frames (trust only
+    arbitrates collisions, so one-frame content is never a hole), outside-in hole fill, per-pixel blend that drops
+    the frame the content is hidden in.
+  - `flowBake.ts`: the bake plan (even size capped at 2048, flow grid per quality, frames = pairs x factor + 1,
+    600 source / 6000 asset frame caps), bake-frame mapping, `flowBakeFrames` (source position -> bake frame with
+    float slack; Frame Mix between bake frames), auto factor, sanitizer, BT.709 limited-range I420 packing.
+- **Bake** (`src/engine/flow/`): a pool of up to 3 workers (`flowWorker.ts` returns frame A + the in-betweens as
+  I420), `bakeFlowFrames.ts` decodes each source frame once with the export reader (upright, the shared
+  `engine/video/uprightFrame.ts` now also used by the B97 bake), encodes H.264 at the source rate (software retry on
+  an encoder failure), `importVideo`; `flowBakeJob.ts` derives the source span + auto factor from the clip's real
+  timing (new `interpolation.videoLayerSourcePosition`).
+- **Resolve.** `video.flowBake { assetId, startFrame, endFrame, factor, quality? }`: inside the range
+  `resolveVideoLayer` returns the bake asset at the mapped frame (Frame Mix blends bake frames, its `:fb` overlay too);
+  outside it the source path is unchanged. `videoLayerSourceFrame` (B97) ignores the bake; a matte copy drops it.
+- **Fixes the bake needed.** The renderer's video texture cache compared frame indices only, so a layer moving
+  between its source and its bake would keep a same-index frame of the other asset: records now carry the asset and
+  every renderer upload / lookup passes it. The `.ffx` import remaps `flowBake.assetId`; deleting another clip no
+  longer tears down a bake asset a surviving clip uses; Replace Source drops a bake of the old footage; validation
+  persists the bake (sanitized).
+- **Store / UI / agent.** `editor.setVideoFlowBake` (undoable attach / remove), `editor.setTimeRemapKeys` (whole
+  curve, one undo step). Inspector > Video: the bake in use + Bake flow frames; clip menu > Video > Bake Flow Slow
+  Motion; the modal (range, Auto / 2-16, Draft / Standard / High, progress, Cancel, Remove). The stale "currently
+  previews as Mix" tooltip is fixed. Agent: `agent.setTimeRemap`, `agent.bakeFlowFrames` (60-minute MCP timeout),
+  `editor.setVideoTimeRemap`, `editor.setVideoFlowBake`, feature `media.flow-slowmo`; recipe `flow-slowmo`; docs
+  `docs/IMPACT-TOOLKIT.md` B98 section + `mcp/AUTHORING.md` pointer.
+- **Verification.** `verify:optical-flow` 21 checks (EPE < 0.1 px on translations up to 9 px, ~0.03 px on a
+  3-degree rotation; mid-frame 50-53 dB vs Frame Mix 17-28 dB; occlusion strips flagged, occlusion-aware blend
+  +10 dB with true flows, +5.7 dB over Frame Mix with estimated flows in the occlusion band; plan / mapping / I420;
+  the real `resolveFrame` + validation). `gpu:flow-bake` 11 checks (local headless WebGPU through the MCP: in-betweens
+  within 0.2 px of the analytic position with a whole disc, exact source frames match 0.92 / 255, undo, `.ffx`
+  byte-identical, export == render_frame 1.33 / 255). Local founder run: source 165-180 x5, 76 frames in 16-26 s,
+  stepped vs baked frame-to-frame change 0-15 vs 0.7-3.8 grey levels, clean around the shot. No WGSL change (the
+  texture-cache fix is bookkeeping; `gpu:clip-timing` re-run as a regression check).
+- **Deferred / found.** The B6b live warp's WGSL samples along the wrong direction (CPU twin: 3-5 dB below the
+  corrected sign; even corrected it loses to Frame Mix on smooth footage): kept as the quick unbaked preview,
+  untouched here (a shader fix needs its own pixel harness). No layer separation, so thin occlusion strips at fast
+  edges can smear. A bake does not extend itself when the clip is re-timed outside its source range.
 
 ## B99 - Point tracker ⬜ (browser)
 - **Delivers:** the tracker (supersedes B27-track): track a point (optionally two, for scale / rotation) through a video layer's frames: pyramidal NCC / KLT with subpixel refinement, confidence and lost-track handling, forward / backward; bake to keyframes on a target layer (position with an offset; rotation / scale through `core/tracking/matchMove.ts`) or onto a new controller layer; an Inspector "Track point" UI with an on-canvas track point; replace the disabled "Motion Tracking" menu item; agent action (`agent.trackPoint(layerId, x, y, startFrame, endFrame, targetLayerId?)`); docs.

@@ -23,6 +23,7 @@ import { RetouchModal } from './retouch/RetouchModal';
 import { AudioReactModal } from './audio-react/AudioReactModal';
 import { GenerateSoundModal } from './generate-sound/GenerateSoundModal';
 import { SilhouetteMatteModal } from './silhouette-matte/SilhouetteMatteModal';
+import { FlowBakeModal } from './flow-bake/FlowBakeModal';
 import { useGenerateSoundStore } from '../../store/generateSound';
 import { DataBindModal } from './data-bind/DataBindModal';
 import { useContextMenu } from '../context-menu';
@@ -259,6 +260,7 @@ export function MediaPool() {
       <AudioReactModal />
       <GenerateSoundModal />
       <SilhouetteMatteModal />
+      <FlowBakeModal />
       <DataBindModal />
       {fileDragOver && (
         <div className="absolute inset-0 z-50 flex items-center justify-center pointer-events-none bg-[#0a1628]/80 border-2 border-dashed border-emerald-400 rounded-lg m-2">

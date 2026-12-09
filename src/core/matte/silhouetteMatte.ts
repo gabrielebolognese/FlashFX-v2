@@ -648,7 +648,8 @@ export function isMatteApplyMode(v: unknown): v is MatteApplyMode {
  * and it is muted. trackId is cleared for the store to place it.
  */
 const MATTE_DROPPED_FIELDS = ['trackMatte', 'effects', 'filters', 'masks', 'refineEdge', 'shadow', 'glow', 'blur', 'animProps', 'effectsEnabled'] as const;
-const MATTE_DROPPED_VIDEO_FIELDS = ['frameBlend', 'retimeInterp', 'volume'] as const;
+// The matte is frame-aligned with the SOURCE asset, so a flow bake (B98) of the clip does not apply to it.
+const MATTE_DROPPED_VIDEO_FIELDS = ['frameBlend', 'retimeInterp', 'volume', 'flowBake'] as const;
 
 export function toMatteLayer(clone: VideoLayer, matteAssetId: string, id: string, name: string): VideoLayer {
   const out: VideoLayer = {

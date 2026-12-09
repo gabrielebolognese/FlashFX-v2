@@ -689,3 +689,105 @@ asset, so playback is not slowed down.
   - the man is cut out cleanly with the rifle, with a soft barrel tip and a faint ghost of a strap behind his hip;
   - temporal smoothing 2 vs 0 over frames 150-200: frame-to-frame change in the edge band 12.1 vs 23.9 grey
     levels, consecutive-frame IoU 0.984 vs 0.968.
+
+## Optical-flow slow motion: baked in-between frames + Time Remap for agents (B98)
+
+**What.** Bake Flow Frames turns the source frames a video clip shows into real slow motion. For every pair of
+adjacent source frames:
+- **Dense optical flow**, forward (A to B) and backward (B to A): pyramidal Lucas-Kanade with iterative warping
+  (Gaussian 9x9 window, Catmull-Rom warp, 5 Gauss-Newton steps per level, a per-pixel residual check that keeps a
+  level's update only where it helped, a 3x3 median), then two motion-boundary passes (where neighbouring vectors
+  disagree, a pixel takes the neighbouring vector that best matches the other frame over a 3x3 patch, which undoes
+  the window's smearing across object edges).
+- **Occlusion.** The forward-backward consistency flags content that is hidden in the other frame. Occluded pixels
+  take the vector of the most similar visible neighbour when the look is decisive.
+- **Synthesis** of factor - 1 in-betweens at full size: the flow at time t is soft-splatted from BOTH frames (the
+  visible surface wins a collision), holes are filled outside-in, and each pixel samples A at x - t u and B at
+  x + (1 - t) u, blended by time, dropping the frame its content is hidden in.
+
+The frames are encoded as one H.264 **video asset** (media pool, saved with the project, carried by the `.ffx`):
+asset frame k = source position startFrame + k / factor, so frames k = j x factor are the source frames themselves.
+It is encoded at the SOURCE frame rate, so the asset played on its own is the factor x slow motion of the range.
+The clip keeps a reference (`video.flowBake = { assetId, startFrame, endFrame, factor, quality }`); wherever its
+source position (constant speed or Time Remap) falls inside the baked range the resolver draws the bake frame
+instead of the source frame. Preview, render_frame and export all go through the same `resolveFrame`. With Frame Mix
+on the clip cross-dissolves between baked frames, so an eased ramp (uneven slow-down) stays smooth.
+
+No model and no download: the flow is plain, deterministic maths in Web Workers (up to 3), so the same footage
+always bakes the same frames.
+
+**Time Remap for agents.** `agent.setTimeRemap` writes a clip's whole remap curve in one undo step: keys in comp
+frames, each with the source time as `seconds` or `sourceFrame`, and its own ease (the `editor.setKeyframes` eases).
+`editor.setVideoTimeRemap` (on = identity curve, off) is whitelisted too.
+
+**Where.**
+- Select a video layer > Inspector > Video > **Bake flow frames** (the row above shows the bake in use, with a
+  remove button). Time Remap and Frame Mix live in the same section.
+- Or right-click the clip > Video > **Bake Flow Slow Motion**.
+
+The modal offers the comp frames to cover (default: the whole clip; it shows the source span and the slowest
+stretch), frames per source frame (Auto, or 2 to 16), the flow quality (Draft 360 px / Standard 640 px / High
+1280 px flow grid), progress, Cancel, Remove, and a summary (frames, motion, occluded share).
+
+The Interp switch under Frame Mix keeps the live per-pixel warp (Optical Flow) as the quick unbaked preview; its
+tooltip no longer claims it "previews as Mix".
+
+**Agent.**
+- `agent.setTimeRemap { layerId, keys: [{ frame, seconds | sourceFrame, ease? }] | null }` returns
+  `{ layerId, keys, sourceFrames: [first, last], fps }`.
+- `agent.bakeFlowFrames { layerId, options?: { startFrame, endFrame` (comp frames)`, sourceStart, sourceEnd`
+  (source frames instead)`, factor: 2..16 | "auto", quality: "draft" | "standard" | "high", name, apply } }`
+  returns `{ assetId, layerId, applied, startFrame, endFrame, factor, quality, totalFrames, width, height,
+  flowWidth, flowHeight, meanMotionPx, maxMotionPx, occluded, seconds, secondsPerPair, workers, encoder,
+  slowestStep }`. factor "auto" = enough frames for the clip's slowest stretch (5x slower -> 5). The MCP gives it a
+  60-minute timeout.
+- `editor.setVideoFlowBake { layerId, bake: { assetId, startFrame, endFrame, factor } | null }` attaches an
+  existing bake (`apply: false`) or removes it.
+- Feature `media.flow-slowmo` (browser-gated). Recipe `flow-slowmo`: remap a source span into the comp range
+  (`slowdown`, optional `ease` for a ramp), Frame Mix on, bake.
+
+**Speed.** On this dev machine (integrated RDNA 2 laptop, 3 workers) a pair takes 2.7 s at 360 x 640 and 3 to 4.6 s
+at 478 x 850 (standard grid) in a worker; with 3 workers the founder test range (15 pairs, x5) bakes in 16 to 26 s.
+It is a bake: playback and export read the finished asset.
+
+**Limits.**
+- At most 600 source frames and 6000 bake frames per bake; the asset is at most 2048 px on its long side (an odd
+  source size is rounded down to even, a sub-pixel stretch).
+- Thin strips where a fast object uncovers or covers the background can smear: content seen in one frame only has
+  no motion evidence, and there is no layer separation (the classic flow artefact). Motion blur already in the
+  footage stays.
+- The bake covers a SOURCE range: re-timing the clip inside that range keeps working (that is the point), a range
+  outside it shows the source frames again (bake again to extend it).
+- Inside the range the bake replaces the picture only; audio follows the source time as before. A silhouette matte
+  (B97) of the clip is aligned with the source, so it steps while the clip shows in-betweens.
+- Found while auditing, not changed here: the B6b live warp (`engine/video/opticalFlow.ts`) samples frame A at
+  `uv + t * flow` although its flow is the A to B displacement (a CPU twin of the shader scores 3 to 5 dB below the
+  corrected direction on a 0.6 to 3 px translation). Even corrected, its single-pixel estimate loses to Frame Mix on
+  smooth footage. A WGSL fix needs its own pixel harness: left for a follow-up; the bake is the supported path.
+
+**Proof.**
+- Pure core: `src/core/flow/denseFlow.ts`, `frameInterp.ts`, `flowBake.ts`. `npm run verify:optical-flow`
+  (21 checks) covers:
+  - primitives (median, Catmull-Rom, area resize);
+  - translations from 0.4 to 9 px: mean end-point error under 0.1 px (spec 0.5) forward and backward; a 3-degree
+    rotation (~0.03 px); a noisy translation;
+  - mid-frame PSNR vs the analytic truth: translation 51.6 dB (Frame Mix 17.5), rotation 49.8 dB (28.2), t = 0.25
+    53.2 dB (20.4); exact at t = 0 / 1; deterministic; a half-size flow grid still >= 36 dB;
+  - occlusion: the covered strip (A) and the uncovered strip (B) flagged, nothing far away; true flows
+    occlusion-aware 37.7 dB vs plain 27.6 dB; estimated 28.6 dB vs Frame Mix 22.9 dB in the occlusion band;
+  - the plan, bake-frame mapping, auto factor, sanitizer and the BT.709 I420 packing;
+  - through the real `resolveFrame`: a 0.2x clip and an eased Time Remap draw the right bake frame inside the range
+    (Frame Mix between bake frames incl. its overlay), the source path outside it is identical to a clip without a
+    bake, a freeze / a matte copy keep their paths, validation keeps a valid bake and drops a malformed one.
+- `npm run gpu:flow-bake` (11 checks, local: Chrome + GPU + ffmpeg) on a synthetic clip (a textured disc moving
+  12 px per source frame over a textured background), slowed 5x with `agent.setTimeRemap`:
+  - auto factor 5, source 4..14 -> 51 frames, attached;
+  - in-betweens: the disc centroid within 0.2 px of its analytic fractional position at 6 comp frames, a whole disc
+    (97.5% solid area); without the bake the clip lags 4.9 px, Frame Mix shows 89% (two half-strength crescents);
+  - on an exact source frame the bake frame equals the source frame (0.92 / 255);
+  - undo / redo; the `.ffx` round trip renders byte-identical; export_mp4 == render_frame (1.33 / 255).
+- Local founder-clip run (outputs never committed): source frames 165-180 slowed 5x (Time Remap comp 0 -> 75):
+  76 frames 478 x 850 in 16 to 26 s; mean motion 0.93 px (static camera), about 2% occluded per pair. Frame-to-frame
+  change over comp frames 10-20: stepped 0 to 15 grey levels (a hold, then a jump every fifth frame) vs baked
+  0.7 to 3.8 (an even change every frame). Around the shot (source 173.8-174.4) the in-betweens show no tearing or
+  doubled rifle at 540 px.

@@ -25,6 +25,7 @@ import { useCaptionStore } from '../../store/captions';
 import { autoCaptionAudioLayers } from '../../store/autoCaption';
 import { useSilenceStore } from '../../store/silenceStripper';
 import { useSilhouetteMatteStore } from '../../store/silhouetteMatte';
+import { useFlowBakeStore } from '../../store/flowBake';
 import { videoDecoderPool } from '../../engine/video/videoDecoderPool';
 import { generateThumbnailSheet } from '../../engine/video/thumbnailSheet';
 import { detectSceneCuts } from '../../engine/video/sceneDetect';
@@ -672,6 +673,8 @@ function buildVideoClipSection(layerId: string, assetId: string): MenuEntry[] {
         item('extract-audio', 'Extract Audio', () => extractClipAudio(layerId), Music),
         // B97: an ML person / subject matte baked from the clip, set as its luma track matte (modal: model, range, refine).
         item('silhouette-matte', 'Create Silhouette Matte', () => useSilhouetteMatteStore.getState().show(layerId), PersonStanding),
+        // B98: optical-flow in-between frames baked for the source range the clip shows (modal: range, factor, quality).
+        item('flow-slowmo', 'Bake Flow Slow Motion', () => useFlowBakeStore.getState().show(layerId), Waves),
         item('freeze-frame-vid', 'Freeze on Playhead', () => ed.freezeVideoOnPlayhead(layerId), Image),
       ],
     },

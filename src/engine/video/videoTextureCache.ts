@@ -3,6 +3,9 @@ interface TextureRecord {
   width: number;
   height: number;
   frameIndex: number;
+  /** The asset the frame came from (B98: a layer inside a flow-bake range draws the bake asset, outside it the
+   *  source, so the same frame index can mean two different pictures). '' = not tracked. */
+  assetId: string;
 }
 
 // Hard cap on live video textures. Previously this Map was UNBOUNDED and only pruned when a layer was
@@ -58,7 +61,7 @@ export class VideoTextureCache {
    * on a frame) would call copyExternalImageToTexture on a detached frame and
    * throw. The copy reads the source synchronously, so it stays valid.
    */
-  uploadFrame(layerId: string, frameIndex: number, source: VideoFrame | ImageBitmap): void {
+  uploadFrame(layerId: string, frameIndex: number, source: VideoFrame | ImageBitmap, assetId = ''): void {
     if (!this.device) {
       return;
     }
@@ -80,12 +83,13 @@ export class VideoTextureCache {
           GPUTextureUsage.COPY_DST |
           GPUTextureUsage.RENDER_ATTACHMENT,
       });
-      record = { texture, width, height, frameIndex };
+      record = { texture, width, height, frameIndex, assetId };
     }
     this.textures.set(layerId, record);
 
     this.copyToTexture(record.texture, source, width, height);
     record.frameIndex = frameIndex;
+    record.assetId = assetId;
     this.enforceCap();
   }
 
@@ -144,9 +148,13 @@ export class VideoTextureCache {
     return record.texture;
   }
 
-  /** Get the frame index currently uploaded to a layer's texture. */
-  getCurrentFrameIndex(layerId: string): number {
-    return this.textures.get(layerId)?.frameIndex ?? -1;
+  /** Get the frame index currently uploaded to a layer's texture (-1 when none, or when `assetId` is given and the
+   *  texture holds a frame of another asset). */
+  getCurrentFrameIndex(layerId: string, assetId?: string): number {
+    const record = this.textures.get(layerId);
+    if (!record) return -1;
+    if (assetId !== undefined && record.assetId !== assetId) return -1;
+    return record.frameIndex;
   }
 
   /** Destroy the texture for a layer. */

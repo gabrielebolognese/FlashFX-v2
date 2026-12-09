@@ -55,6 +55,7 @@ import { normalizeBlockParams } from '../../core/pixelBlocks';
 import { sanitizeRefineEdge } from '../../core/refineEdge';
 import { resolveAdjustmentFilters } from '../../core/effects/adjustmentComposite';
 import { sanitizeShapeGlass } from '../../core/effects/glass';
+import { sanitizeFlowBake } from '../../core/flow/flowBake';
 import type { LayerConstraints } from '../../core/reframe';
 import type { CornerPin } from '../../core/types';
 
@@ -491,6 +492,12 @@ function ensureMasks(val: unknown): Mask[] | undefined {
 }
 
 // B10e - Refine Edge on image / video layers (sanitized; dropped when not an object).
+/** B98: `video.flowBake` when valid (core/flow/flowBake.ts sanitizeFlowBake), else nothing. */
+function flowBakeField(raw: unknown): { flowBake?: VideoLayer['video']['flowBake'] } {
+  const fb = sanitizeFlowBake(raw);
+  return fb ? { flowBake: fb } : {};
+}
+
 function refineEdgeField(raw: unknown): { refineEdge?: RefineEdge } {
   const r = sanitizeRefineEdge(raw);
   return r ? { refineEdge: r } : {};
@@ -679,6 +686,8 @@ function validateLayer(raw: unknown): Layer | null {
           // B93: the clip's audio gain (an AnimatableProperty, absent = unity).
           ...(isObject(v.volume) && Array.isArray((v.volume as Record<string, unknown>).keyframes)
             ? { volume: ensureAnimatableProperty(v.volume, 'Volume', 'number', 1) } : {}),
+          // B98: the baked optical-flow slow-motion reference (dropped when malformed: the source path draws).
+          ...flowBakeField(v.flowBake),
         },
       } as VideoLayer;
     }

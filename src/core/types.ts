@@ -1016,13 +1016,35 @@ export interface VideoLayer {
     frameBlend?: boolean;
     /**
      * How a frame-blended clip fills between source frames: 'mix' = linear cross-dissolve (B5b,
-     * default); 'flow' = motion-estimated optical-flow warp (buttery slow-mo). The flow WARP is a
-     * WebGPU pass (B6b); until it's wired, 'flow' previews as 'mix'. Only meaningful when frameBlend.
+     * default); 'flow' = the LIVE per-pixel optical-flow warp (B6b, a single-level estimate: fine for
+     * small motion, falls back to the crisp frame when the GPU pass is unavailable). For clean slow
+     * motion bake flow frames (`flowBake`), which take precedence inside their range. Only meaningful
+     * when frameBlend.
      */
     retimeInterp?: RetimeInterp;
+    /**
+     * B98: baked optical-flow in-betweens for source frames startFrame..endFrame (a separate video
+     * asset, `factor` frames per source frame; core/flow/flowBake.ts). Wherever the clip's source
+     * position falls inside that range the resolver draws the bake instead of the source, so slow
+     * motion / Time Remap shows real interpolated frames. Absent = the source path, unchanged.
+     */
+    flowBake?: VideoFlowBake;
   };
   inPoint: number;
   outPoint: number;
+}
+
+/** B98: a baked optical-flow slow-motion asset for a source range of a video layer (see VideoLayer.video.flowBake). */
+export interface VideoFlowBake {
+  /** The bake video asset: frame k shows source position startFrame + k / factor. */
+  assetId: string;
+  /** Source frames (decoder indices) the bake covers, inclusive; endFrame > startFrame. */
+  startFrame: number;
+  endFrame: number;
+  /** Bake frames per source frame (2..16). */
+  factor: number;
+  /** Flow quality the bake was made with (informational). */
+  quality?: 'draft' | 'standard' | 'high';
 }
 
 // How a video clip's source frames are made available for playback:
