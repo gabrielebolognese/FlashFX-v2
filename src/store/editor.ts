@@ -46,7 +46,10 @@ import {
   setScene3DCamera as setSceneCameraOp, sceneTimeFromSpeed, canonicalScene3DPath, prepareScene3DKeyPath,
   type Scene3DNodeSpec, type Scene3DLightSpec, type Scene3DCameraSpec, type Scene3DSpeedSegment,
 } from '../core/scene3d/edit';
-import type { Scene3D } from '../core/scene3d/types';
+import type { Scene3D, Scene3DDepthEdge, Scene3DDepthGrid, Scene3DTexture } from '../core/scene3d/types';
+import { SCENE3D_DEPTH_EDGES } from '../core/scene3d/types';
+import { cameraParamsAt } from '../core/scene3d/evaluate';
+import { fitDepthPlaneToCamera } from '../core/scene3d/depthPlane';
 import {
   addScene3DHumanoid as addSceneHumanoidOp, addScene3DRifle as addSceneRifleOp, setScene3DPose as setScenePoseOp,
   addScene3DEmitter as addSceneEmitterOp, updateScene3DEmitter as updateSceneEmitterOp, removeScene3DEmitter as removeSceneEmitterOp,
@@ -58,7 +61,7 @@ import { text3dShapesFromGlyphs, TEXT3D_FONT_PX } from '../core/scene3d/kit/text
 import { SCENE3D_TEXT_MAX_CHARS } from '../core/scene3d/meshes';
 import { selectorKeyPath, withSelectorProperty } from '../core/textAnimatorPresets';
 import type { ClonerEffector } from '../cloner/types';
-import { evaluateVec2, evaluateNumber, buildPhysicsEvaluator } from '../core/interpolation';
+import { evaluateVec2, evaluateNumber, buildPhysicsEvaluator, resolveFrame } from '../core/interpolation';
 import { compensatePosition } from '../core/anchor';
 import {
   remapSelectedFrames, reverseSelectedValues, distributeSelectedEven, alignSelected,
@@ -661,6 +664,11 @@ interface EditorState {
   removeScene3DEmitter: (layerId: string, emitterId: string) => void;
   /** B96 - fire emitters at scene frames (default: every emitter). One undo step. */
   addScene3DTriggers: (layerId: string, frames: number[], emitterIds?: string[]) => void;
+  /** B100 - add a depth plane (a picture + its baked depth grid as 2.5D relief, textured by an image asset or a video
+   *  layer's frame) to a Scene3D layer, or (layerId null) to a NEW scene layer facing it (front camera, the source
+   *  layer's timing). Fitted to the scene camera so it looks exactly like the picture from there (placed where the
+   *  source layer sits in the frame), optionally hiding the source layer. One undo step; returns both ids. */
+  addScene3DDepthPlane: (layerId: string | null, spec: Scene3DDepthPlaneSpec) => { layerId: string; nodeId: string };
   /** B96 - add extruded 3D text (outlines baked from a bundled font, async); returns the node id. */
   addScene3DText: (layerId: string, spec: Scene3DTextSpec) => Promise<string>;
   /** B96 - change a 3D text node: re-bakes the outlines when text / font / weight / size change. */
@@ -1534,6 +1542,32 @@ function exec(cmd: Command) {
   useHistoryStore.getState().execute(cmd);
 }
 
+/** B100: what editor.addScene3DDepthPlane accepts. */
+export interface Scene3DDepthPlaneSpec {
+  /** The baked depth grid (core/scene3d/depthPlane.ts encodeDepthGrid; agent.addDepthPlane bakes it from a model). */
+  grid: Scene3DDepthGrid;
+  /** Picture aspect (width / height); default the source layer's. */
+  aspect?: number;
+  /** The image / video layer the picture comes from: default texture, timing of a new scene layer, placement. */
+  sourceLayerId?: string;
+  /** The picture (default from sourceLayerId: a video layer's frames, an image layer's asset); null = untextured. */
+  texture?: Scene3DTexture | null;
+  depthAssetId?: string;
+  depthScale?: number;
+  edge?: Scene3DDepthEdge;
+  edgeThreshold?: number;
+  /** 'source' (default with a sourceLayerId): where the source layer sits in the frame; 'frame': fit inside the view. */
+  fit?: 'source' | 'frame';
+  /** Comp frame the camera + source placement are read at (default the source layer's / scene layer's in-point). */
+  frame?: number;
+  /** Hide the source layer (opacity 0, so a clip keeps its sound; the eye switch when its opacity is keyed). Its
+   *  frames still feed a video picture. */
+  hideSource?: boolean;
+  id?: string;
+  /** Node name (and the new scene layer's name). */
+  name?: string;
+}
+
 /** B96: what editor.addScene3DText / updateScene3DText accept. */
 export interface Scene3DTextSpec extends Omit<Scene3DNodeSpec, 'mesh'> {
   text?: string;
@@ -1570,6 +1604,14 @@ async function bakeScene3DText(text: string, font: string, weight: number, size:
   const { shapes } = text3dShapesFromGlyphs(glyphs, size);
   if (shapes.length === 0) throw new Error('the text has no visible glyphs to extrude');
   return { kind: 'text3d', text, font, weight, size, depth, chamfer, shapes };
+}
+
+/** B100: a material texture naming a video layer must name a video layer of the active composition. */
+function checkScene3DTextureLayer(tex: unknown): void {
+  if (!tex || typeof tex !== 'object' || (tex as { kind?: unknown }).kind !== 'video') return;
+  const id = (tex as { layerId?: unknown }).layerId;
+  const l = useEditorStore.getState().composition.layers.find((x) => x.id === id);
+  if (!l || l.type !== 'video') throw new Error(`texture layer "${String(id)}" is not a video layer of this composition`);
 }
 
 /** B94: run a pure Scene3D edit on one scene3d layer as a single undoable command. `fn` throws on a bad request
@@ -2969,6 +3011,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
 
   addScene3DNode: (layerId, spec) => {
     let nodeId = '';
+    checkScene3DTextureLayer(spec?.material?.texture);
     commitScene3D(layerId, 'Add 3D Node', (scene) => {
       const res = addSceneNodeOp(scene, spec ?? {});
       nodeId = res.nodeId;
@@ -2978,6 +3021,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   },
 
   updateScene3DNode: (layerId, nodeId, patch) => {
+    checkScene3DTextureLayer(patch?.material?.texture);
     commitScene3D(layerId, 'Edit 3D Node', (scene) => updateSceneNodeOp(scene, nodeId, patch ?? {}));
   },
 
@@ -3074,6 +3118,106 @@ export const useEditorStore = create<EditorState>((set, get) => ({
 
   addScene3DTriggers: (layerId, frames, emitterIds) => {
     commitScene3D(layerId, 'Fire 3D Emitters', (scene) => addSceneTriggersOp(scene, frames, emitterIds));
+  },
+
+  addScene3DDepthPlane: (layerId, spec) => {
+    const s = (spec ?? {}) as Scene3DDepthPlaneSpec;
+    const { composition, selection } = get();
+    const { width: compW, height: compH } = composition.settings;
+    const finite = (v: unknown, label: string): number => {
+      if (typeof v !== 'number' || !Number.isFinite(v)) throw new Error(`${label} must be a finite number`);
+      return v;
+    };
+    const src = s.sourceLayerId !== undefined ? composition.layers.find((l) => l.id === s.sourceLayerId) : undefined;
+    if (s.sourceLayerId !== undefined && !src) throw new Error(`no layer "${s.sourceLayerId}" (agent.getState lists layers)`);
+    if (src && src.type !== 'video' && src.type !== 'image') throw new Error(`"${src.name}" is a ${src.type} layer: a depth plane's picture comes from an image or video layer`);
+    const srcSize = src?.type === 'video' ? [src.video.sourceWidth, src.video.sourceHeight] : src?.type === 'image' ? [src.image.sourceWidth, src.image.sourceHeight] : null;
+    const aspect = s.aspect !== undefined ? finite(s.aspect, 'aspect') : srcSize && srcSize[1] > 0 ? srcSize[0] / srcSize[1] : NaN;
+    if (!(aspect > 0)) throw new Error('aspect (picture width / height) is required without a sourceLayerId');
+    let texture: Scene3DTexture | undefined;
+    if (s.texture === undefined) texture = src ? (src.type === 'video' ? { kind: 'video', layerId: src.id } : src.type === 'image' ? { kind: 'image', assetId: src.image.assetId } : undefined) : undefined;
+    else if (s.texture !== null) texture = s.texture;
+    if (texture?.kind === 'video') {
+      const vl = composition.layers.find((l) => l.id === texture!.layerId);
+      if (!vl || vl.type !== 'video') throw new Error(`texture layer "${texture.layerId}" is not a video layer of this composition`);
+    }
+    if (s.edge !== undefined && !(SCENE3D_DEPTH_EDGES as readonly string[]).includes(s.edge)) throw new Error(`edge must be one of ${SCENE3D_DEPTH_EDGES.join(', ')}`);
+    if (s.fit !== undefined && s.fit !== 'source' && s.fit !== 'frame') throw new Error('fit must be source or frame');
+
+    // The scene layer: an existing one, or a new one facing the plane with the source's timing.
+    let working = composition;
+    let scene: Scene3D;
+    let sceneLayer: Scene3DLayer;
+    if (layerId) {
+      const l = composition.layers.find((x) => x.id === layerId);
+      if (!l) throw new Error(`no layer with id "${layerId}"`);
+      if (l.type !== 'scene3d') throw new Error(`layer "${layerId}" is a ${l.type} layer, not a 3D scene (pass null for a new one)`);
+      sceneLayer = l;
+      scene = l.scene3d;
+    } else {
+      const count = composition.layers.filter((l) => l.type === 'scene3d').length;
+      const name = typeof s.name === 'string' && s.name.trim() ? s.name.trim() : src ? `${src.name} depth` : count === 0 ? '3D Scene' : `3D Scene ${count + 1}`;
+      sceneLayer = createScene3DLayer(name, compW, compH, defaultClipFrames(composition), 'empty');
+      if (src) { sceneLayer.inPoint = src.inPoint; sceneLayer.outPoint = src.outPoint; }
+      scene = setSceneCameraOp(sceneLayer.scene3d, { target: [0, 0, 0], distance: 6, azimuth: 0, elevation: 0, roll: 0 });
+      sceneLayer = { ...sceneLayer, scene3d: scene };
+    }
+    const frame = s.frame !== undefined ? finite(s.frame, 'frame') : src ? src.inPoint : sceneLayer.inPoint;
+    const cam = cameraParamsAt(scene.camera, frame, (p, f) => evaluateNumber(p, f));
+    // Where the source sits in the frame (its resolved world transform at `frame`, rotation ignored).
+    let footprint: { cx: number; cy: number; w: number } | undefined;
+    if (src && (s.fit ?? 'source') === 'source') {
+      const rf = resolveFrame(composition, Math.round(frame), { getComposition: get().getComposition, depth: 0, visited: new Set() });
+      const rl = rf.layers.find((l) => l.id === src.id);
+      const pw = rl?.video?.sourceWidth ?? rl?.image?.sourceWidth;
+      if (rl && pw) {
+        const t = rl.transform;
+        const r = (t.rotation * Math.PI) / 180, c = Math.cos(r), sn = Math.sin(r);
+        const ax = t.anchorX ?? 0, ay = t.anchorY ?? 0;
+        const cx = t.positionX + ax - (c * ax - sn * ay), cy = t.positionY + ay - (sn * ax + c * ay);
+        footprint = { cx: cx / compW, cy: cy / compH, w: (pw * Math.abs(t.scaleX)) / compW };
+      }
+    }
+    const fitted = fitDepthPlaneToCamera(cam, compW / compH, aspect, footprint);
+    const mesh: Record<string, unknown> = {
+      kind: 'depthPlane', width: fitted.width, aspect, fov: fitted.fov, offsetX: fitted.offsetX, offsetY: fitted.offsetY,
+      grid: s.grid,
+      ...(s.depthScale !== undefined ? { depthScale: finite(s.depthScale, 'depthScale') } : {}),
+      ...(s.edge !== undefined ? { edge: s.edge } : {}),
+      ...(s.edgeThreshold !== undefined ? { edgeThreshold: finite(s.edgeThreshold, 'edgeThreshold') } : {}),
+      ...(typeof s.depthAssetId === 'string' && s.depthAssetId ? { depthAssetId: s.depthAssetId } : {}),
+    };
+    const added = addSceneNodeOp(scene, {
+      ...(s.id !== undefined ? { id: s.id } : {}),
+      name: typeof s.name === 'string' && s.name.trim() ? s.name.trim() : src ? `${src.name} depth plane` : 'Depth plane',
+      mesh, position: fitted.position, rotation: fitted.rotation,
+      material: { baseColor: [1, 1, 1], shading: 0, ...(texture ? { texture } : {}) },
+    });
+    const nextLayer = { ...sceneLayer, scene3d: added.scene } as Scene3DLayer;
+    if (layerId) working = { ...working, layers: working.layers.map((l) => (l.id === layerId ? nextLayer : l)) };
+    else working = settleComposition(ensureLayerHasTrack({ ...working, layers: [...working.layers, nextLayer] }, nextLayer));
+    // Hide the source by opacity 0, so a clip keeps its SOUND (a hidden layer is silent in playback / export); a keyed
+    // opacity falls back to the eye switch.
+    if (src && s.hideSource === true) {
+      working = {
+        ...working,
+        layers: working.layers.map((l) => {
+          if (l.id !== src.id) return l;
+          const op = l.transform.opacity;
+          return (op.keyframes.length === 0 ? { ...l, transform: { ...l.transform, opacity: { ...op, defaultValue: 0 } } } : { ...l, visible: false }) as Layer;
+        }),
+      };
+    }
+    const oldComp = composition;
+    const oldSel = selection;
+    const newSel: SelectionState = sel([nextLayer.id], nextLayer.id);
+    const newComp = working;
+    exec({
+      label: 'Add Depth Plane',
+      execute: () => { set({ composition: newComp, selection: newSel }); },
+      undo: () => { set({ composition: oldComp, selection: oldSel }); },
+    });
+    return { layerId: nextLayer.id, nodeId: added.nodeId };
   },
 
   addScene3DText: async (layerId, spec) => {

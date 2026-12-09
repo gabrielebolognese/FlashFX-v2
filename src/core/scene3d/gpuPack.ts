@@ -14,6 +14,11 @@
 //   [52..55] pattern colour.rgb, kind (0 none, 1 check, 2 stripe, 3 plaid)
 //   [56..59] pattern colour2.rgb (plaid crossings; = colour when absent), scale
 //   [60..63] axis index (x 0, y 1, z 2), band width, soft radius (0 = hard), softness   (B96: the soft fade)
+// B100 textured items (material.texture): the picture replaces the pattern, so [52..61] carry no pattern and read:
+//   [52] the texture's container rotation in quarter turns (written by the renderer, which knows the decoder's
+//        rotation), [53] 1 = projected picture (a depth plane's mesh.projection), [54] eye distance, [55] offsetX,
+//   [56] offsetY, [57] 1 / width, [58] 1 / height; the textured WGSL entry points read them (the untextured ones
+//   never run for these items).
 
 import type { ResolvedScene3D, ResolvedScene3DLight, Scene3DDrawItem, Scene3DPattern } from './types';
 
@@ -27,6 +32,8 @@ export const SCENE3D_ITEM_BYTES = SCENE3D_ITEM_FLOATS * 4;
 export const SCENE3D_LIGHT_KIND_CODE: Record<ResolvedScene3DLight['kind'], number> = { ambient: 0, directional: 1, rim: 2, point: 3 };
 export const SCENE3D_PATTERN_KIND_CODE: Record<Scene3DPattern['kind'], number> = { check: 1, stripe: 2, plaid: 3 };
 const AXIS_CODE = { x: 0, y: 1, z: 2 } as const;
+/** B100: float index (inside an item block) of a textured item's rotation in quarter turns. */
+export const SCENE3D_ITEM_TEX_ROTATION = 52;
 
 /** The pattern fields exactly as core/scene3d/shading.ts reads them (axis / width defaults per kind). */
 export function patternGpuParams(p: Scene3DPattern | null): { kind: number; axis: number; width: number; scale: number } {
@@ -87,9 +94,10 @@ export function packScene3DItem(item: Scene3DDrawItem, out: Float32Array, offset
   out[offset + 49] = m.emissive[1];
   out[offset + 50] = m.emissive[2];
   out[offset + 51] = m.opacity;
-  const pp = patternGpuParams(m.pattern);
-  const c1 = m.pattern?.color ?? [0, 0, 0];
-  const c2 = m.pattern ? (m.pattern.color2 ?? m.pattern.color) : [0, 0, 0];
+  const pattern = m.texture ? null : m.pattern;
+  const pp = patternGpuParams(pattern);
+  const c1 = pattern?.color ?? [0, 0, 0];
+  const c2 = pattern ? (pattern.color2 ?? pattern.color) : [0, 0, 0];
   out[offset + 52] = c1[0];
   out[offset + 53] = c1[1];
   out[offset + 54] = c1[2];
@@ -100,6 +108,15 @@ export function packScene3DItem(item: Scene3DDrawItem, out: Float32Array, offset
   out[offset + 59] = pp.scale;
   out[offset + 60] = pp.axis;
   out[offset + 61] = pp.width;
+  const proj = m.texture ? item.mesh.projection : undefined;
+  if (proj) {
+    out[offset + 53] = 1;
+    out[offset + 54] = proj.eye;
+    out[offset + 55] = proj.offsetX;
+    out[offset + 56] = proj.offsetY;
+    out[offset + 57] = 1 / Math.max(1e-9, proj.width);
+    out[offset + 58] = 1 / Math.max(1e-9, proj.height);
+  }
   out[offset + 62] = m.soft && m.soft.radius > 0 ? m.soft.radius : 0;
   out[offset + 63] = m.soft && m.soft.radius > 0 ? m.soft.softness : 0;
 }

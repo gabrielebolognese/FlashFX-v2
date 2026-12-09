@@ -10,7 +10,7 @@
 // Straight (non-premultiplied) output, not clamped (the renderer clamps / premultiplies).
 
 import type { Vec3 } from '../mat4';
-import type { ResolvedScene3DLight, ResolvedScene3DMaterial, Scene3DPattern } from './types';
+import type { ResolvedScene3DLight, ResolvedScene3DMaterial, Scene3DDrawItem, Scene3DPattern } from './types';
 
 const clamp01 = (v: number) => (v < 0 ? 0 : v > 1 ? 1 : v);
 const dot = (a: Vec3, b: Vec3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
@@ -73,6 +73,39 @@ export function softFade(soft: ResolvedScene3DMaterial['soft'], p: Vec3): number
   if (!soft || !(soft.radius > 0)) return 1;
   const f = clamp01((soft.radius - Math.hypot(p[0], p[1], p[2])) / Math.max(1e-6, soft.radius * soft.softness));
   return f * f * (3 - 2 * f);
+}
+
+/** B100: a textured fragment with at least this alpha draws in the SOLID pass (depth write); below it, in the
+ *  fringe pass after every opaque item (blended, depth-tested, no depth write). */
+export const SCENE3D_ALPHA_SOLID = 0.999;
+
+/** B100: whether an opaque textured item also needs the fringe pass (its picture may carry alpha, or its mesh
+ *  fades at the edges). A video picture is opaque. */
+export function scene3dNeedsFringe(item: Pick<Scene3DDrawItem, 'material' | 'mesh'>): boolean {
+  const t = item.material.texture;
+  if (!t || isScene3DTransparent(item.material) || !item.mesh.uvs) return false;
+  return t.kind === 'image' || (item.mesh.minAlpha ?? 1) < 1;
+}
+
+/**
+ * B100: a TEXTURED surface point: albedo = texel rgb x baseColor (the tint), lit like any surface (shading 0 =
+ * the picture as it is), alpha = opacity x texel alpha x the mesh's vertex alpha. `texel` is straight rgba 0..1.
+ */
+export function shadeScene3DTexturedPoint(
+  material: ResolvedScene3DMaterial, texel: readonly [number, number, number, number], vertexAlpha: number,
+  worldPos: Vec3, worldNormal: Vec3, eye: Vec3, lights: ResolvedScene3DLight[],
+): { rgb: Vec3; alpha: number } {
+  const lit = lightAt(worldNormal, worldPos, eye, lights);
+  const s = material.shading;
+  const b = material.baseColor;
+  return {
+    rgb: [
+      texel[0] * b[0] * (1 - s + s * lit[0]) + material.emissive[0],
+      texel[1] * b[1] * (1 - s + s * lit[1]) + material.emissive[1],
+      texel[2] * b[2] * (1 - s + s * lit[2]) + material.emissive[2],
+    ],
+    alpha: material.opacity * texel[3] * vertexAlpha,
+  };
 }
 
 /** Whether an item draws in the transparent pass (blended back to front, no depth write). */

@@ -18,10 +18,23 @@
 // into the per-layer texture. The fragment output is PREMULTIPLIED (rgb x alpha): averaging premultiplied
 // samples at the MSAA resolve gives clean edges, and the image shader un-premultiplies it (srcPremultiplied),
 // so composited edges carry no dark fringe. The shading is the CPU model in core/scene3d/shading.ts.
+//
+// B100 textured items (a depth plane / plane with a material texture: an image asset or a video layer's frame)
+// draw with their OWN module (SCENE3D_TEX_WGSL = the B95 module + textured entry points) and pipelines, built
+// lazily on the first textured item in a separate error scope (a failure skips only textured items), so a scene
+// without textures runs exactly the B95 draw sequence. Their passes: SOLID (fragments with alpha >= 0.999, depth
+// write) among the opaque items, then FRINGE (0 < alpha < 0.999: picture alpha, faded depth-plane edges) after
+// every opaque item, blended + depth-tested without depth write, and BLEND (any alpha) for a transparent
+// textured item in its sorted slot. core/scene3d/raycast.ts mirrors this order.
 
-import type { ResolvedScene3D, Scene3DMeshData } from '../core/scene3d/types';
-import { SCENE3D_ITEM_BYTES, SCENE3D_SCENE_FLOATS, packScene3DItems, packScene3DScene } from '../core/scene3d/gpuPack';
-import { isScene3DTransparent } from '../core/scene3d/shading';
+import type { ResolvedScene3D, ResolvedScene3DTexture, Scene3DMeshData } from '../core/scene3d/types';
+import { SCENE3D_ITEM_BYTES, SCENE3D_ITEM_TEX_ROTATION, SCENE3D_SCENE_FLOATS, packScene3DItems, packScene3DScene } from '../core/scene3d/gpuPack';
+import { isScene3DTransparent, scene3dNeedsFringe, SCENE3D_ALPHA_SOLID } from '../core/scene3d/shading';
+
+/** B100: what the renderer hands back for a resolved texture: a view of an rgba8unorm (straight alpha) texture and
+ *  the decoder's container rotation (degrees clockwise; 0 for images). */
+export interface Scene3DTextureBinding { view: GPUTextureView; rotation: number }
+export type Scene3DTextureProvider = (tex: ResolvedScene3DTexture) => Scene3DTextureBinding | null;
 
 /** MSAA sample count of the mesh pass. */
 export const SCENE3D_MSAA = 4;
@@ -126,9 +139,77 @@ fn lightAt(n: vec3f, p: vec3f) -> vec3f {
 }
 `;
 
-type PipelineKey = 'opaque-ccw' | 'opaque-cw' | 'blend-ccw' | 'blend-cw';
+/**
+ * B100: the textured module. Appended to the B95 module (its uniforms, lights and helpers are shared; the B95
+ * entry points stay unused here), it adds the picture binding (group 1) and the textured vertex / fragment entry
+ * points; TEX_MODE (a pipeline-overridable constant) picks the pass: 0 SOLID, 1 FRINGE, 2 BLEND.
+ */
+export const SCENE3D_TEX_WGSL = SCENE3D_WGSL + /* wgsl */ `
+override TEX_MODE: u32 = 0u;
+const ALPHA_SOLID: f32 = ${SCENE3D_ALPHA_SOLID};
+@group(1) @binding(0) var texSampler: sampler;
+@group(1) @binding(1) var texImage: texture_2d<f32>;
 
-interface MeshEntry { pos: GPUBuffer; nrm: GPUBuffer; idx: GPUBuffer; indexCount: number; lastUse: number }
+struct VOutT {
+  @builtin(position) clip: vec4f,
+  @location(0) obj: vec3f,
+  @location(1) wpos: vec3f,
+  @location(2) wn: vec3f,
+  @location(3) uv: vec2f,
+  @location(4) va: f32,
+};
+
+@vertex fn vsTex(@location(0) pos: vec3f, @location(1) nrm: vec3f, @location(2) uv: vec2f, @location(3) va: f32) -> VOutT {
+  var o: VOutT;
+  o.clip = item.mvp * vec4f(pos, 1.0);
+  o.obj = pos;
+  o.wpos = (item.world * vec4f(pos, 1.0)).xyz;
+  o.wn = mat3x3f(item.n0.xyz, item.n1.xyz, item.n2.xyz) * nrm;
+  o.uv = uv;
+  o.va = va;
+  return o;
+}
+
+// The decoder's container rotation (quarter turns, item.pat.x): upright UV -> the stored (coded) texture
+// (= the renderer's rotateSrcUV, core/scene3d/depthPlane.ts rotateTextureUV).
+fn texUV(uv: vec2f) -> vec2f {
+  let r = (i32(round(item.pat.x)) % 4 + 4) % 4;
+  if (r == 1) { return vec2f(uv.y, 1.0 - uv.x); }
+  if (r == 2) { return vec2f(1.0 - uv.x, 1.0 - uv.y); }
+  if (r == 3) { return vec2f(1.0 - uv.y, uv.x); }
+  return uv;
+}
+
+// The picture coordinate of a fragment: a depth plane PROJECTS its picture from the virtual eye (local (0, 0, D)):
+// the picture point the object-space position projects onto in z = 0 (core/scene3d/depthPlane.ts
+// depthPlaneProjectUV), exact from the eye at any relief; other meshes use their interpolated UVs.
+fn surfaceUV(f: VOutT) -> vec2f {
+  if (item.pat.y > 0.5) {
+    let s = item.pat.z / max(1e-6, item.pat.z - f.obj.z);
+    return vec2f((f.obj.x * s - item.pat.w) * item.pat2.y + 0.5, 0.5 - (f.obj.y * s - item.pat2.x) * item.pat2.z);
+  }
+  return f.uv;
+}
+
+// core/scene3d/shading.ts shadeScene3DTexturedPoint: albedo = texel x tint, alpha = opacity x texel alpha x vertex alpha.
+@fragment fn fsTex(f: VOutT) -> @location(0) vec4f {
+  let t = textureSample(texImage, texSampler, texUV(surfaceUV(f)));
+  let n = normalize(f.wn);
+  let s = item.base.w;
+  let lit = lightAt(n, f.wpos);
+  let rgb = clamp(t.rgb * item.base.rgb * (vec3f(1.0 - s) + s * lit) + item.emissive.rgb, vec3f(0.0), vec3f(1.0));
+  let a = clamp(item.emissive.w * t.a * f.va, 0.0, 1.0);
+  if (TEX_MODE == 0u && a < ALPHA_SOLID) { discard; }
+  if (TEX_MODE == 1u && (a >= ALPHA_SOLID || a <= 0.0)) { discard; }
+  if (TEX_MODE == 2u && a <= 0.0) { discard; }
+  return vec4f(rgb * a, a);
+}
+`;
+
+type PipelineKey = 'opaque-ccw' | 'opaque-cw' | 'blend-ccw' | 'blend-cw';
+type TexPipelineKey = 'solid-ccw' | 'solid-cw' | 'fringe-ccw' | 'fringe-cw' | 'blend-ccw' | 'blend-cw';
+
+interface MeshEntry { pos: GPUBuffer; nrm: GPUBuffer; idx: GPUBuffer; indexCount: number; lastUse: number; uv?: GPUBuffer; alpha?: GPUBuffer }
 interface Target { tex: GPUTexture; view: GPUTextureView; w: number; h: number }
 interface Scratch { msaa: GPUTexture; msaaView: GPUTextureView; depth: GPUTexture; depthView: GPUTextureView; epoch: number }
 
@@ -150,6 +231,12 @@ interface DeviceState {
   /** Advanced by retainOnly (once per top-level frame); scratch unused for a whole frame is freed. */
   epoch: number;
   warned: boolean;
+  /** B100: the textured pipelines (built on the first textured item), their picture layout + sampler. */
+  texPipelines: Record<TexPipelineKey, GPURenderPipeline> | null;
+  texBgl: GPUBindGroupLayout | null;
+  texSampler: GPUSampler | null;
+  texFailed: boolean;
+  texWarned: boolean;
 }
 
 /** Per-device Scene3D mesh renderer. One instance per WebGPURenderer (screen and export have their own). */
@@ -165,6 +252,7 @@ export class Scene3DRenderer {
         device, format, failed: false, pipelines: null, bgl: null, sceneBuf: null, itemBuf: null, itemCap: 0,
         stride: Math.ceil(align / SCENE3D_ITEM_BYTES) * SCENE3D_ITEM_BYTES, bindGroup: null,
         meshes: new Map(), targets: new Map(), scratch: new Map(), clock: 0, epoch: 0, warned: false,
+        texPipelines: null, texBgl: null, texSampler: null, texFailed: false, texWarned: false,
       };
       this.states.set(device, s);
     }
@@ -231,6 +319,70 @@ export class Scene3DRenderer {
     }
   }
 
+  /** B100: build the textured pipelines once per device (guarded like ensurePipelines). False = textured items
+   *  are skipped on this device. */
+  private ensureTexPipelines(s: DeviceState): boolean {
+    if (s.texFailed) return false;
+    if (s.texPipelines) return true;
+    if (!s.bgl) return false;
+    const { device, format } = s;
+    device.pushErrorScope('validation');
+    let scopeOpen = true;
+    try {
+      const module = device.createShaderModule({ code: SCENE3D_TEX_WGSL, label: 'scene3d-textured' });
+      const texBgl = device.createBindGroupLayout({
+        label: 'scene3d-texture',
+        entries: [
+          { binding: 0, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
+          { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
+        ],
+      });
+      const layout = device.createPipelineLayout({ bindGroupLayouts: [s.bgl, texBgl] });
+      const over: GPUBlendState = {
+        color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+        alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+      };
+      const make = (mode: 0 | 1 | 2, frontFace: GPUFrontFace): GPURenderPipeline => device.createRenderPipeline({
+        label: `scene3d-tex-${['solid', 'fringe', 'blend'][mode]}-${frontFace}`,
+        layout,
+        vertex: {
+          module, entryPoint: 'vsTex',
+          buffers: [
+            { arrayStride: 12, attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x3' }] },
+            { arrayStride: 12, attributes: [{ shaderLocation: 1, offset: 0, format: 'float32x3' }] },
+            { arrayStride: 8, attributes: [{ shaderLocation: 2, offset: 0, format: 'float32x2' }] },
+            { arrayStride: 4, attributes: [{ shaderLocation: 3, offset: 0, format: 'float32' }] },
+          ],
+        },
+        fragment: { module, entryPoint: 'fsTex', constants: { TEX_MODE: mode }, targets: [{ format, blend: over }] },
+        primitive: { topology: 'triangle-list', cullMode: 'back', frontFace },
+        depthStencil: { format: 'depth24plus', depthWriteEnabled: mode === 0, depthCompare: 'less' },
+        multisample: { count: SCENE3D_MSAA },
+      });
+      s.texPipelines = {
+        'solid-ccw': make(0, 'ccw'), 'solid-cw': make(0, 'cw'), 'fringe-ccw': make(1, 'ccw'), 'fringe-cw': make(1, 'cw'),
+        'blend-ccw': make(2, 'ccw'), 'blend-cw': make(2, 'cw'),
+      };
+      s.texBgl = texBgl;
+      s.texSampler = device.createSampler({ label: 'scene3d-texture', magFilter: 'linear', minFilter: 'linear', addressModeU: 'clamp-to-edge', addressModeV: 'clamp-to-edge' });
+      scopeOpen = false;
+      device.popErrorScope().then((err) => {
+        if (err) {
+          console.warn('[scene3d] textured pipeline invalid - depth planes / textured surfaces will not draw:', err.message);
+          s.texFailed = true;
+          s.texPipelines = null;
+        }
+      }).catch(() => { /* device lost */ });
+      return true;
+    } catch (err) {
+      console.warn('[scene3d] textured pipeline unavailable - depth planes / textured surfaces will not draw:', err);
+      s.texFailed = true;
+      s.texPipelines = null;
+      if (scopeOpen) device.popErrorScope().catch(() => { /* device lost */ });
+      return false;
+    }
+  }
+
   private ensureItemBuffer(s: DeviceState, count: number): void {
     if (s.itemBuf && s.itemCap >= count && s.bindGroup) return;
     const cap = Math.max(16, 1 << Math.ceil(Math.log2(Math.max(1, count))));
@@ -262,12 +414,17 @@ export class Scene3DRenderer {
       indexCount: m.indices.length,
       lastUse: s.clock,
     };
+    // B100: meshes a texture maps onto also carry UVs + per-vertex alpha.
+    if (m.uvs && m.alphas && m.uvs.length === m.vertexCount * 2 && m.alphas.length === m.vertexCount) {
+      e.uv = upload(m.uvs, GPUBufferUsage.VERTEX, 'scene3d-uv');
+      e.alpha = upload(m.alphas, GPUBufferUsage.VERTEX, 'scene3d-alpha');
+    }
     s.meshes.set(m.key, e);
     if (s.meshes.size > MESH_CACHE_MAX) {
       // Evict the least recently used meshes that this render does not need.
       const old = [...s.meshes.entries()].filter(([, v]) => v.lastUse < s.clock).sort((a, b) => a[1].lastUse - b[1].lastUse);
       for (const [k, v] of old.slice(0, s.meshes.size - MESH_CACHE_MAX)) {
-        v.pos.destroy(); v.nrm.destroy(); v.idx.destroy();
+        v.pos.destroy(); v.nrm.destroy(); v.idx.destroy(); v.uv?.destroy(); v.alpha?.destroy();
         s.meshes.delete(k);
       }
     }
@@ -303,8 +460,9 @@ export class Scene3DRenderer {
    * Render one resolved scene into the layer's pooled texture (own encoder + submit) and return its view,
    * or null when nothing can be drawn (no visible items, scene3d unavailable on this device, a GPU error).
    * The texture holds PREMULTIPLIED colour over transparent black, `scene.width x scene.height`.
+   * B100: `getTexture` binds the pictures of textured items (null = that item is skipped this frame).
    */
-  render(device: GPUDevice, format: GPUTextureFormat, layerId: string, scene: ResolvedScene3D): GPUTextureView | null {
+  render(device: GPUDevice, format: GPUTextureFormat, layerId: string, scene: ResolvedScene3D, getTexture?: Scene3DTextureProvider): GPUTextureView | null {
     if (!scene || scene.items.length === 0) return null;
     const w = Math.max(1, Math.round(scene.width));
     const h = Math.max(1, Math.round(scene.height));
@@ -320,8 +478,29 @@ export class Scene3DRenderer {
       const strideFloats = s.stride / 4;
       device.queue.writeBuffer(s.sceneBuf!, 0, packScene3DScene(scene));
       const itemData = packScene3DItems(items, strideFloats);
-      device.queue.writeBuffer(s.itemBuf!, 0, itemData.buffer, 0, items.length * s.stride);
       const meshes = items.map((it) => this.mesh(s, it.mesh));
+
+      // B100: the picture of every textured item (bind group + rotation slot), or null = skip the item.
+      const texGroups: (GPUBindGroup | null)[] = items.map(() => null);
+      const textured = items.map((it) => !!it.material.texture && !!it.mesh.uvs);
+      if (textured.some(Boolean)) {
+        const ok = this.ensureTexPipelines(s) && !!s.texPipelines;
+        const byView = new Map<GPUTextureView, GPUBindGroup>();
+        items.forEach((it, i) => {
+          if (!textured[i]) return;
+          const m = meshes[i];
+          const bind = ok && m && m.uv && m.alpha && getTexture ? getTexture(it.material.texture!) : null;
+          if (!bind) { if (!ok && !s.texWarned) { s.texWarned = true; console.warn('[scene3d] textured surfaces are unavailable on this device'); } return; }
+          let g = byView.get(bind.view);
+          if (!g) {
+            g = device.createBindGroup({ layout: s.texBgl!, entries: [{ binding: 0, resource: s.texSampler! }, { binding: 1, resource: bind.view }] });
+            byView.set(bind.view, g);
+          }
+          texGroups[i] = g;
+          itemData[i * strideFloats + SCENE3D_ITEM_TEX_ROTATION] = ((Math.round((bind.rotation || 0) / 90) % 4) + 4) % 4;
+        });
+      }
+      device.queue.writeBuffer(s.itemBuf!, 0, itemData.buffer, 0, items.length * s.stride);
 
       const tgt = this.target(s, layerId, w, h);
       const sc = this.scratch(s, w, h);
@@ -332,18 +511,40 @@ export class Scene3DRenderer {
         depthStencilAttachment: { view: sc.depthView, depthLoadOp: 'clear', depthClearValue: 1, depthStoreOp: 'discard' },
       });
       let current: GPURenderPipeline | null = null;
-      for (let i = 0; i < items.length; i++) {
-        const m = meshes[i];
-        if (!m) continue;
-        const it = items[i];
-        const key: PipelineKey = `${isScene3DTransparent(it.material) ? 'blend' : 'opaque'}-${it.mirrored ? 'cw' : 'ccw'}`;
-        const pl = s.pipelines[key];
+      const draw = (i: number, pl: GPURenderPipeline, m: MeshEntry, tex: GPUBindGroup | null) => {
         if (pl !== current) { pass.setPipeline(pl); current = pl; }
         pass.setBindGroup(0, s.bindGroup!, [i * s.stride]);
         pass.setVertexBuffer(0, m.pos);
         pass.setVertexBuffer(1, m.nrm);
+        if (tex) {
+          pass.setBindGroup(1, tex);
+          pass.setVertexBuffer(2, m.uv!);
+          pass.setVertexBuffer(3, m.alpha!);
+        }
         pass.setIndexBuffer(m.idx, 'uint32');
         pass.drawIndexed(m.indexCount);
+      };
+      const face = (i: number) => (items[i].mirrored ? 'cw' : 'ccw');
+      const transparent = items.map((it) => isScene3DTransparent(it.material));
+      // Opaque items in order (textured ones: their SOLID fragments).
+      for (let i = 0; i < items.length; i++) {
+        const m = meshes[i];
+        if (!m || transparent[i]) continue;
+        if (textured[i]) { if (texGroups[i]) draw(i, s.texPipelines![`solid-${face(i)}`], m, texGroups[i]); continue; }
+        draw(i, s.pipelines[`opaque-${face(i)}`], m, null);
+      }
+      // B100: the FRINGE of opaque textured items (picture alpha, faded depth-plane edges).
+      for (let i = 0; i < items.length; i++) {
+        const m = meshes[i];
+        if (!m || transparent[i] || !texGroups[i] || !scene3dNeedsFringe(items[i])) continue;
+        draw(i, s.texPipelines![`fringe-${face(i)}`], m, texGroups[i]);
+      }
+      // Transparent items (already sorted back to front).
+      for (let i = 0; i < items.length; i++) {
+        const m = meshes[i];
+        if (!m || !transparent[i]) continue;
+        if (textured[i]) { if (texGroups[i]) draw(i, s.texPipelines![`blend-${face(i)}`], m, texGroups[i]); continue; }
+        draw(i, s.pipelines[`blend-${face(i)}`], m, null);
       }
       pass.end();
       device.queue.submit([enc.finish()]);
@@ -367,7 +568,7 @@ export class Scene3DRenderer {
   private releaseState(s: DeviceState): void {
     for (const t of s.targets.values()) t.tex.destroy();
     for (const sc of s.scratch.values()) { sc.msaa.destroy(); sc.depth.destroy(); }
-    for (const m of s.meshes.values()) { m.pos.destroy(); m.nrm.destroy(); m.idx.destroy(); }
+    for (const m of s.meshes.values()) { m.pos.destroy(); m.nrm.destroy(); m.idx.destroy(); m.uv?.destroy(); m.alpha?.destroy(); }
     s.itemBuf?.destroy();
     s.sceneBuf?.destroy();
     s.targets.clear(); s.scratch.clear(); s.meshes.clear();
@@ -385,5 +586,11 @@ export class Scene3DRenderer {
   isAvailable(device: GPUDevice): boolean {
     const s = this.states.get(device);
     return !!s && !s.failed && !!s.pipelines;
+  }
+
+  /** B100 harness / diagnostics: whether the textured pipelines built and are valid on this device. */
+  isTextureAvailable(device: GPUDevice): boolean {
+    const s = this.states.get(device);
+    return !!s && !s.texFailed && !!s.texPipelines;
   }
 }

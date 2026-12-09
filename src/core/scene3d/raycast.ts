@@ -10,8 +10,13 @@
 
 import type { Mat4, Vec3 } from '../mat4';
 import { invert, transformPoint } from '../mat4';
-import { isScene3DTransparent, shadeScene3DPoint } from './shading';
-import type { ResolvedScene3D, ResolvedScene3DCamera, Scene3DDrawItem } from './types';
+import { depthPlaneProjectUV } from './depthPlane';
+import { isScene3DTransparent, scene3dNeedsFringe, SCENE3D_ALPHA_SOLID, shadeScene3DPoint, shadeScene3DTexturedPoint } from './shading';
+import type { ResolvedScene3D, ResolvedScene3DCamera, ResolvedScene3DTexture, Scene3DDrawItem } from './types';
+
+/** B100: the twin's texture lookup: straight rgba 0..1 of a resolved texture at (u, v) (v down), or null when the
+ *  picture is unavailable (the GPU then skips the item). */
+export type Scene3DTextureSampler = (tex: ResolvedScene3DTexture, u: number, v: number) => readonly [number, number, number, number] | null;
 
 export interface Scene3DRay {
   origin: Vec3;
@@ -30,6 +35,12 @@ export interface Scene3DHit {
   worldPos: Vec3;
   /** Unit world-space shading normal (the interpolated vertex normal, like the shader). */
   normal: Vec3;
+  /** B100 (meshes with UVs): the interpolated texture coordinate and vertex alpha. */
+  uv?: [number, number];
+  vertexAlpha?: number;
+  /** B100 (textured items): the sampled texel and the fragment alpha (opacity x texel alpha x vertex alpha). */
+  texel?: readonly [number, number, number, number];
+  alpha?: number;
 }
 
 const sub = (a: Vec3, b: Vec3): Vec3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
@@ -92,17 +103,19 @@ function prepare(item: Scene3DDrawItem): PreparedItem {
   return p;
 }
 
-/** The nearest front-facing hit of the ray on an item (back faces culled like the GPU). */
-function hitItem(ray: Scene3DRay, item: Scene3DDrawItem, index: number, eye: Vec3): Scene3DHit | null {
+/** The front-facing hits of the ray on an item (back faces culled like the GPU): the nearest one, or (`all`, B100)
+ *  every one in primitive order (the order a draw call blends its fragments in). */
+function rayHits(ray: Scene3DRay, item: Scene3DDrawItem, index: number, eye: Vec3, all: boolean): Scene3DHit[] {
   const prep = prepare(item);
   // Bounding-sphere rejection.
   const ox = prep.center[0] - ray.origin[0], oy = prep.center[1] - ray.origin[1], oz = prep.center[2] - ray.origin[2];
   const tc = ox * ray.dir[0] + oy * ray.dir[1] + oz * ray.dir[2];
   const d2 = ox * ox + oy * oy + oz * oz - tc * tc;
-  if (d2 > prep.radius2) return null;
-  const { positions, normals, indices } = item.mesh;
+  if (d2 > prep.radius2) return [];
+  const { positions, normals, indices, uvs, alphas } = item.mesh;
   const wv = prep.world;
   let best: Scene3DHit | null = null;
+  const hits: Scene3DHit[] = [];
   const P = (vi: number): Vec3 => [wv[vi * 3], wv[vi * 3 + 1], wv[vi * 3 + 2]];
   for (let t = 0; t < indices.length / 3; t++) {
     const i0 = indices[t * 3], i1 = indices[t * 3 + 1], i2 = indices[t * 3 + 2];
@@ -127,7 +140,7 @@ function hitItem(ray: Scene3DRay, item: Scene3DDrawItem, index: number, eye: Vec
     const v = dot(ray.dir, qv) * id;
     if (v < -EDGE_EPS || u + v > 1 + EDGE_EPS) continue;
     const dist = dot(e2, qv) * id;
-    if (dist <= 0 || (best && dist >= best.t)) continue;
+    if (dist <= 0 || (!all && best && dist >= best.t)) continue;
     const b0 = 1 - u - v;
     const op: Vec3 = [0, 1, 2].map((k) => b0 * positions[i0 * 3 + k] + u * positions[i1 * 3 + k] + v * positions[i2 * 3 + k]) as Vec3;
     const on: Vec3 = [0, 1, 2].map((k) => b0 * normals[i0 * 3 + k] + u * normals[i1 * 3 + k] + v * normals[i2 * 3 + k]) as Vec3;
@@ -138,19 +151,41 @@ function hitItem(ray: Scene3DRay, item: Scene3DDrawItem, index: number, eye: Vec
       nm[2] * on[0] + nm[6] * on[1] + nm[10] * on[2],
     ];
     const nl = Math.hypot(wn[0], wn[1], wn[2]) || 1;
-    best = {
+    const hit: Scene3DHit = {
       item, index, triangle: t, t: dist,
       objectPos: op,
       worldPos: [ray.origin[0] + ray.dir[0] * dist, ray.origin[1] + ray.dir[1] * dist, ray.origin[2] + ray.dir[2] * dist],
       normal: [wn[0] / nl, wn[1] / nl, wn[2] / nl],
     };
+    if (uvs) {
+      // A depth plane projects its picture from its virtual eye (the textured WGSL's surfaceUV); others interpolate.
+      const proj = item.mesh.projection;
+      hit.uv = proj
+        ? depthPlaneProjectUV(proj, op[0], op[1], op[2])
+        : [b0 * uvs[i0 * 2] + u * uvs[i1 * 2] + v * uvs[i2 * 2], b0 * uvs[i0 * 2 + 1] + u * uvs[i1 * 2 + 1] + v * uvs[i2 * 2 + 1]];
+      hit.vertexAlpha = alphas ? b0 * alphas[i0] + u * alphas[i1] + v * alphas[i2] : 1;
+    }
+    // A ray through a shared edge / vertex hits every triangle around it at the same point: the GPU's raster rule
+    // covers that sample once, so the first triangle keeps it.
+    if (all) { if (!hits.some((h) => Math.abs(h.t - dist) <= 1e-9 * Math.max(1, dist))) hits.push(hit); }
+    else best = hit;
   }
-  return best;
+  return all ? hits : best ? [best] : [];
 }
 
-/** The fragments a pixel ray produces: the nearest opaque hit and the transparent hits in front of it, in
- *  draw order. Hits outside the camera's near / far are clipped like the GPU. */
-export function raycastScene3D(scene: ResolvedScene3D, ndcX: number, ndcY: number): { opaque: Scene3DHit | null; transparent: Scene3DHit[] } {
+/** The nearest front-facing hit of the ray on an item (back faces culled like the GPU). */
+function hitItem(ray: Scene3DRay, item: Scene3DDrawItem, index: number, eye: Vec3): Scene3DHit | null {
+  return rayHits(ray, item, index, eye, false)[0] ?? null;
+}
+
+/**
+ * The fragments a pixel ray produces: the nearest opaque hit and the blended hits in front of it, in draw order.
+ * Hits outside the camera's near / far are clipped like the GPU. B100 textured items follow the GPU's passes: an
+ * opaque textured item's fragments with alpha >= SCENE3D_ALPHA_SOLID compete for the opaque hit (depth write), its
+ * lower-alpha fragments blend in the fringe pass right after every opaque item (item order, then primitive
+ * order), and a transparent textured item blends every fragment with alpha > 0 in its sorted slot.
+ */
+export function raycastScene3D(scene: ResolvedScene3D, ndcX: number, ndcY: number, sampleTexture?: Scene3DTextureSampler): { opaque: Scene3DHit | null; transparent: Scene3DHit[] } {
   const ray = scene3dRay(scene.camera, ndcX, ndcY);
   if (!ray) return { opaque: null, transparent: [] };
   const eye = scene.camera.eye;
@@ -161,23 +196,42 @@ export function raycastScene3D(scene: ResolvedScene3D, ndcX: number, ndcY: numbe
     return z >= scene.camera.near && z <= scene.camera.far;
   };
   let opaque: Scene3DHit | null = null;
+  const fringe: Scene3DHit[] = [];
   const transparent: Scene3DHit[] = [];
   scene.items.forEach((item, index) => {
+    const tex = item.material.texture;
+    if (tex && item.mesh.uvs) {
+      // Textured: every fragment, with its alpha.
+      for (const h of rayHits(ray, item, index, eye, true)) {
+        if (!inRange(h) || !h.uv) continue;
+        const texel = sampleTexture ? sampleTexture(tex, h.uv[0], h.uv[1]) : null;
+        if (!texel) return; // no picture: the GPU draws nothing for this item
+        h.texel = texel;
+        h.alpha = Math.min(1, Math.max(0, item.material.opacity * texel[3] * (h.vertexAlpha ?? 1)));
+        if (isScene3DTransparent(item.material)) { if (h.alpha > 0) transparent.push(h); }
+        else if (h.alpha >= SCENE3D_ALPHA_SOLID) { if (!opaque || h.t < opaque.t) opaque = h; }
+        else if (h.alpha > 0 && scene3dNeedsFringe(item)) fringe.push(h);
+      }
+      return;
+    }
     const h = hitItem(ray, item, index, eye);
     if (!h || !inRange(h)) return;
     if (isScene3DTransparent(item.material)) transparent.push(h);
     else if (!opaque || h.t < opaque.t) opaque = h;
   });
   const o = opaque as Scene3DHit | null;
-  return { opaque: o, transparent: transparent.filter((h) => !o || h.t < o.t) };
+  const front = (h: Scene3DHit) => !o || h.t < o.t;
+  return { opaque: o, transparent: [...fringe.filter(front), ...transparent.filter(front)] };
 }
 
 /** The premultiplied rgba (0..1) the mesh pass writes at NDC (x, y) over a transparent clear. */
-export function shadeScene3DPixel(scene: ResolvedScene3D, ndcX: number, ndcY: number): [number, number, number, number] {
-  const { opaque, transparent } = raycastScene3D(scene, ndcX, ndcY);
+export function shadeScene3DPixel(scene: ResolvedScene3D, ndcX: number, ndcY: number, sampleTexture?: Scene3DTextureSampler): [number, number, number, number] {
+  const { opaque, transparent } = raycastScene3D(scene, ndcX, ndcY, sampleTexture);
   let r = 0, g = 0, b = 0, a = 0;
   const over = (h: Scene3DHit) => {
-    const s = shadeScene3DPoint(h.item.material, h.objectPos, h.worldPos, h.normal, scene.camera.eye, scene.lights);
+    const s = h.texel
+      ? shadeScene3DTexturedPoint(h.item.material, h.texel, h.vertexAlpha ?? 1, h.worldPos, h.normal, scene.camera.eye, scene.lights)
+      : shadeScene3DPoint(h.item.material, h.objectPos, h.worldPos, h.normal, scene.camera.eye, scene.lights);
     const al = clamp01(s.alpha);
     r = clamp01(s.rgb[0]) * al + r * (1 - al);
     g = clamp01(s.rgb[1]) * al + g * (1 - al);

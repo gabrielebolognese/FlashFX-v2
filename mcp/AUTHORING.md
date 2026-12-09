@@ -492,6 +492,17 @@ Never leave real motion on linear (the default for `addKeyframe`), except progre
   straddles the outline half-follows the background); `featureSize` (default 25 source px) and `searchSize` (40, raise
   it for recoil / whip pans). Place and time the clip first: the track is baked in comp space. Recipe `track-attach`.
   Details: `docs/IMPACT-TOOLKIT.md`.
+- **Depth from a single frame + 2.5D depth plane (B100).** `agent.estimateDepth { layerId, options?: { frame } }`
+  runs Depth Anything V2 Small (Apache-2.0, in the browser, downloads once) on an image layer or the frame a video
+  layer shows at `frame`, and saves a grey depth-map IMAGE asset (white = near). `agent.addDepthPlane { layerId,
+  options? }` turns the picture into a `depthPlane` node of a NEW 3D scene layer (or `sceneLayerId`): built along the
+  scene camera's rays and placed where the source layer sits, so the start view IS the picture; key the scene camera
+  (`editor.setKeyframes` on `scene3d.camera.targetX` / `distance` / `azimuth`) for parallax. A video plane plays the
+  clip's own frames (its timing, Time Remap included) on the relief of ONE frame. options: `depthAssetId` (reuse a
+  map), `depthScale` 0..0.95 (0.5), `edge` "fill" (default: tear + backfill, no holes) | "cut" | "fade" | "keep",
+  `edgeThreshold` (0.05), `resolution` (160 vertices on the long side), `fit` "source" | "frame", `hideSource`, `frame`.
+  Tweak later with `editor.updateScene3DNode { mesh: { depthScale, edge, edgeThreshold } }`. Recipe `depth-parallax`.
+  Details: `docs/IMPACT-TOOLKIT.md`.
 - **Effects on text and shapes (B57).** `agent.applyLayerEffects { layerId, effects: [{ effect, params? }], mode? }`
   puts an effect stack on any visual layer. A text / shape layer is first nested in a precomp
   (it stays editable inside: `editor.enterPrecomp { compositionId }`), and the stack runs on the precomp

@@ -26,7 +26,7 @@ import { useOnboardingStore } from '../onboarding/store';
 import { usePanelStore, type UiMode } from '../store/panels';
 import { playbackController, useTimelineStore } from '../store/timeline';
 import { exportToMp4, type ExportSettings } from '../codec/exporter';
-import { collectExportVideoDecodes, resolveRequestedExportSize } from '../codec/exportMath';
+import { collectExportImageAssets, collectExportVideoDecodes, resolveRequestedExportSize } from '../codec/exportMath';
 import { WebGPURenderer } from '../engine/renderer';
 import { EXPORT_MOTION_BLUR_SAMPLES } from '../store/preview';
 import { ExportFrameSource } from '../engine/video/exportFrameSource';
@@ -79,6 +79,9 @@ import { generateSfxAsset, extractAudioSegmentAsset, renderClipAudioAsset, type 
 import { runSilhouetteMatte } from '../engine/matte/silhouetteMatteJob';
 import { runFlowBake } from '../engine/flow/flowBakeJob';
 import { runTrackPoint } from '../engine/tracking/trackPointJob';
+import { runDepthEstimate, runDepthPlane } from '../engine/depth/depthJob';
+import { DEPTH_MODEL_IDS, isDepthModelId } from '../core/depth/depthModels';
+import { SCENE3D_DEPTH_EDGES, type Scene3DDepthEdge } from '../core/scene3d/types';
 import { isFlowQuality, FLOW_QUALITIES } from '../core/flow/flowBake';
 import { DEFAULT_MATTE_MODEL, MATTE_MODEL_IDS, isMatteApplyMode, isMatteModelId, type MatteApplyMode, type MatteModelId } from '../core/matte/silhouetteMatte';
 import { placementForHit, isSfxKind, SFX_KINDS } from '../core/audio/sfxSynth';
@@ -522,7 +525,8 @@ async function renderCompFrame(frame: number, w: number, h: number): Promise<Off
       r.setVideoFrameSource(frameSource);
       await frameSource.prepare(decodes);
     }
-    await Promise.all(data.layers.filter((l) => l.layerType === 'image' && l.image?.assetId).map((l) => mediaAssetManager.ensureImageBitmap(l.image!.assetId)));
+    // (B100: plus pictures on textured scene3d surfaces, and images inside precomps.)
+    await Promise.all(collectExportImageAssets(data.layers).map((id) => mediaAssetManager.ensureImageBitmap(id)));
     try {
       await r.renderFrameAsync(data, 'offscreen');
     } finally {
@@ -1426,6 +1430,74 @@ const HELPERS: Record<AgentHelperMethod, (...args: unknown[]) => unknown> = {
       targetLayerId: typeof targetLayerId === 'string' ? targetLayerId : undefined,
       rotation: o.rotation === true, scale: o.scale === true,
       offset: o.offset === 'keep' || o.offset === 'none' || pair(o.offset) ? o.offset : undefined,
+      name: typeof o.name === 'string' ? o.name : undefined,
+    });
+    if (playbackController.getRenderer()) playbackController.renderCurrentFrame();
+    return result;
+  },
+
+  estimateDepth: async (layerId, options) => {
+    // B100: the same job as Inspector > Image / Video > Depth > Estimate depth map (engine/depth/depthJob.ts).
+    const projectId = requireActiveProjectId();
+    if (typeof layerId !== 'string' || !layerId) throw new Error('"layerId" must be an image or video layer id');
+    if (options !== undefined && options !== null && (typeof options !== 'object' || Array.isArray(options))) throw new Error('"options" must be an object');
+    const o = (options ?? {}) as Record<string, unknown>;
+    const known = ['frame', 'model', 'name'];
+    for (const k of Object.keys(o)) if (!known.includes(k)) throw new Error(`unknown option "${k}" (options: ${known.join(', ')})`);
+    if (o.frame !== undefined && o.frame !== null && (typeof o.frame !== 'number' || !Number.isFinite(o.frame))) throw new Error('"frame" must be a comp frame number');
+    if (o.model !== undefined && o.model !== null && !isDepthModelId(o.model)) throw new Error(`"model" must be one of ${DEPTH_MODEL_IDS.join(', ')}`);
+    if (o.name !== undefined && o.name !== null && typeof o.name !== 'string') throw new Error('"name" must be a string');
+    const layer = useEditorStore.getState().composition.layers.find((l) => l.id === layerId);
+    if (!layer) throw new Error(`no layer "${layerId}" (agent.getState lists layers)`);
+    if (layer.type !== 'image' && layer.type !== 'video') throw new Error(`"${layer.name}" is a ${layer.type} layer: depth comes from an image or video layer`);
+    return runDepthEstimate({
+      layerId, projectId,
+      frame: typeof o.frame === 'number' ? o.frame : undefined,
+      model: isDepthModelId(o.model) ? o.model : undefined,
+      name: typeof o.name === 'string' ? o.name : undefined,
+    });
+  },
+
+  addDepthPlane: async (layerId, options) => {
+    // B100: Inspector > Image / Video > Depth > Create 3D depth plane (engine/depth/depthJob.ts runDepthPlane).
+    const projectId = requireActiveProjectId();
+    if (typeof layerId !== 'string' || !layerId) throw new Error('"layerId" must be an image or video layer id');
+    if (options !== undefined && options !== null && (typeof options !== 'object' || Array.isArray(options))) throw new Error('"options" must be an object');
+    const o = (options ?? {}) as Record<string, unknown>;
+    const known = ['frame', 'depthAssetId', 'sceneLayerId', 'resolution', 'depthScale', 'edge', 'edgeThreshold', 'fit', 'hideSource', 'model', 'name'];
+    for (const k of Object.keys(o)) if (!known.includes(k)) throw new Error(`unknown option "${k}" (options: ${known.join(', ')})`);
+    for (const k of ['frame', 'resolution', 'depthScale', 'edgeThreshold']) {
+      if (o[k] !== undefined && o[k] !== null && (typeof o[k] !== 'number' || !Number.isFinite(o[k] as number))) throw new Error(`"${k}" must be a number`);
+    }
+    if (typeof o.resolution === 'number' && (o.resolution < 2 || o.resolution > 256)) throw new Error('"resolution" must be 2..256 vertices along the long side');
+    if (typeof o.depthScale === 'number' && (o.depthScale < 0 || o.depthScale > 0.95)) throw new Error('"depthScale" must be 0..0.95');
+    if (typeof o.edgeThreshold === 'number' && !(o.edgeThreshold > 0)) throw new Error('"edgeThreshold" must be > 0');
+    if (o.edge !== undefined && o.edge !== null && !(SCENE3D_DEPTH_EDGES as readonly unknown[]).includes(o.edge)) throw new Error(`"edge" must be one of ${SCENE3D_DEPTH_EDGES.join(', ')}`);
+    if (o.fit !== undefined && o.fit !== null && o.fit !== 'source' && o.fit !== 'frame') throw new Error('"fit" must be source or frame');
+    if (o.hideSource !== undefined && typeof o.hideSource !== 'boolean') throw new Error('"hideSource" must be a boolean');
+    for (const k of ['depthAssetId', 'sceneLayerId', 'name']) if (o[k] !== undefined && o[k] !== null && (typeof o[k] !== 'string' || !(o[k] as string))) throw new Error(`"${k}" must be a non-empty string`);
+    if (o.model !== undefined && o.model !== null && !isDepthModelId(o.model)) throw new Error(`"model" must be one of ${DEPTH_MODEL_IDS.join(', ')}`);
+    const comp = useEditorStore.getState().composition;
+    const layer = comp.layers.find((l) => l.id === layerId);
+    if (!layer) throw new Error(`no layer "${layerId}" (agent.getState lists layers)`);
+    if (layer.type !== 'image' && layer.type !== 'video') throw new Error(`"${layer.name}" is a ${layer.type} layer: a depth plane's picture comes from an image or video layer`);
+    if (typeof o.sceneLayerId === 'string') {
+      const sl = comp.layers.find((l) => l.id === o.sceneLayerId);
+      if (!sl || sl.type !== 'scene3d') throw new Error(`"sceneLayerId" ${o.sceneLayerId} is not a 3D scene layer (omit it for a new one)`);
+    }
+    if (typeof o.depthAssetId === 'string' && !mediaAssetManager.getAsset(o.depthAssetId)) throw new Error(`no asset "${o.depthAssetId}" (agent.estimateDepth returns a depth-map asset id)`);
+    const result = await runDepthPlane({
+      layerId, projectId,
+      frame: typeof o.frame === 'number' ? o.frame : undefined,
+      depthAssetId: typeof o.depthAssetId === 'string' ? o.depthAssetId : undefined,
+      sceneLayerId: typeof o.sceneLayerId === 'string' ? o.sceneLayerId : null,
+      resolution: typeof o.resolution === 'number' ? o.resolution : undefined,
+      depthScale: typeof o.depthScale === 'number' ? o.depthScale : undefined,
+      edge: o.edge as Scene3DDepthEdge | undefined ?? undefined,
+      edgeThreshold: typeof o.edgeThreshold === 'number' ? o.edgeThreshold : undefined,
+      fit: o.fit === 'frame' || o.fit === 'source' ? o.fit : undefined,
+      hideSource: o.hideSource === true,
+      model: isDepthModelId(o.model) ? o.model : undefined,
       name: typeof o.name === 'string' ? o.name : undefined,
     });
     if (playbackController.getRenderer()) playbackController.renderCurrentFrame();

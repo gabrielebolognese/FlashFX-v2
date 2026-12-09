@@ -908,3 +908,119 @@ itself (track a mark on the barrel, keep the flash at the muzzle). Raise Search 
   about 15 px left and 7 px down from frame 90 to 270, within 0.5 px of each other and of the tip; the tip adds 1 to
   2 px of recoil jitter at the shots. Attach effects to the muzzle with a track (or stabilize first), not a fixed
   position.
+
+## Depth from a single frame + depth plane: 2.5D parallax (B100)
+
+**What.** Turns a picture (an image layer, or one frame of a video layer) into real 2.5D relief inside a 3D scene:
+- **Estimate depth**: a monocular depth model in the browser (Depth Anything V2 Small,
+  `onnx-community/depth-anything-v2-small`, **Apache-2.0**, transformers.js in a worker: WebGPU fp16 when the GPU
+  has shader-f16, else fp32, WASM as the fallback; about 50 MB, downloaded once and cached). The prediction (relative
+  inverse depth, larger = nearer) is normalized robustly (the 0.5% / 99.5% quantiles map to 0 / 1, so a few outlier
+  pixels never flatten it) and baked into a grey **depth-map image asset** (white = near, black = far, the picture's
+  size up to 2048 px) in the media pool, saved with the project and the `.ffx`. Usable as a plain image layer too
+  (a luma matte for fog, a depth-graded look). A model that cannot load fails with a clear message (no fake depth).
+- **Depth plane**: a `depthPlane` node of a Scene3D layer: a grid of vertices (160 along the picture's long side by
+  default, up to 256) built along the pixel rays of a virtual camera, so from that camera's eye the picture is exactly
+  flat and undistorted, and pushed toward the eye by the depth (`depthScale` 0..0.95, default 0.5: the nearest point
+  sits at (1 - depthScale) of the far distance). The depth grid is BAKED into the node (16-bit), so rendering and
+  export never wait for a model or a decode. The picture is **projected** from that eye (every surface point shows the
+  picture point it covers from there), so the start view is pixel-exact at any relief, and any other viewpoint gives
+  camera-mapping parallax: near things slide more than far ones.
+- **Picture source**: an image asset, or a **video layer's current frame** every frame, through that layer's own
+  timing (trim, speed, reverse, freeze, Time Remap, flow bake), held at its first / last frame outside the clip, so
+  the source layer can be hidden. Container rotation is honoured.
+- **Depth discontinuities** (a person in front of a wall): a triangle whose relative disparity (far distance /
+  distance) varies by more than `edgeThreshold` (0.05) spans a jump. `edge`:
+  - `fill` (default): the triangle is replaced by a copy whose near corners are pushed back along their eye rays to
+    the far side (shared back copies, far corners reused: no cracks). The start view stays the whole picture; a move
+    slides the foreground over a background that carries the edge pixels (a faint edge ghost instead of a rubber
+    band).
+  - `cut`: the triangle is dropped: the tear shows whatever is behind in the scene (other nodes, or transparency).
+  - `fade`: dropped, and the vertices around the tear fade to transparent (soft holes).
+  - `keep`: the rubber sheet (stretched texture across the jump).
+- **Placement**: fitted to the scene camera at the chosen frame: the plane faces the camera, its virtual eye IS the
+  camera's eye, and the picture lands where the source layer sits in the frame (fit "source", from its resolved
+  position and width; "frame" fits it inside the view). A new scene layer gets a front camera (distance 6) and the
+  source layer's in / out, so the 3D version replaces the clip seamlessly: key the camera for the move.
+
+**Where.**
+- Select an image or video layer > Inspector > Image (Tools) / Video > **Depth**: **Estimate depth map** (the asset
+  only) or **Create 3D depth plane** (estimate + a new scene layer with the plane; a video uses the frame at the
+  playhead), "Hide this layer after creating the plane", progress, Cancel, errors.
+- Inspector > 3D Scene > select the depth plane node: **Depth scale**, **Edges** (Fill / Cut / Fade / Stretch),
+  **Edge threshold**, and which picture it shows. Camera keys in the same tab (Target, Distance, Azimuth ...).
+
+**Agent.**
+- `agent.estimateDepth { layerId, options?: { frame?, model?, name? } }` -> `{ assetId, name, width, height,
+  layerId, source, sourceFrame?, compFrame?, model, backend, dtype, modelWidth, modelHeight, meanDepth, seconds }`
+  (not undoable: an asset import).
+- `agent.addDepthPlane { layerId, options? }` -> `{ sceneLayerId, nodeId, depthAssetId, estimated, estimate?, cols,
+  rows, texture, seconds }`, one undo step (the scene layer, the node, hideSource). options: `frame` (video: the comp
+  frame whose depth is used; default the clip's in-point), `depthAssetId` (reuse a map instead of estimating),
+  `sceneLayerId` (add to an existing scene, fitted to its camera), `resolution` 2..256 (160), `depthScale` 0..0.95
+  (0.5), `edge` fill | cut | fade | keep, `edgeThreshold` (0.05), `fit` source | frame, `hideSource` (opacity 0, so a
+  clip keeps its sound; a keyed opacity uses the eye switch, and a hidden layer is silent), `model`, `name`.
+- `editor.addScene3DDepthPlane { layerId | null, spec: { grid, aspect?, sourceLayerId?, texture?, ... } }`: the
+  low-level, synchronous form from an already-baked grid (`core/scene3d/depthPlane.ts encodeDepthGrid`).
+- Later edits: `editor.updateScene3DNode { mesh: { depthScale, edge, edgeThreshold } }` (the grid is kept);
+  `material: { texture: { kind: "image", assetId } | { kind: "video", layerId } | null }` on a depth plane or a plain
+  `plane` node (a textured ground / billboard).
+- Feature `scene3d.depth-plane` (browser-gated); the MCP gives both agent actions a 30-minute timeout. Recipe
+  `depth-parallax`: plane + an eased truck + dolly.
+
+**Tips.** Relief reads best with a clear foreground / background split and a moderate move (a truck of 0.3 to 0.8
+units at distance 6, or a dolly of 1 to 1.5). Raise `edgeThreshold` if a smooth slope (a floor) tears, lower it if a
+person stays glued to the wall. For a clip, pick the frame with the most typical pose; keep the camera move short.
+
+**Limits.**
+- One depth map per plane: a video plays its frames on the relief of ONE frame, so moving subjects drift off their
+  relief (static camera + static background is ideal; re-estimate per shot).
+- Relative depth only (`depthScale` sets the overall relief); no metric scale, no inpainting behind the foreground
+  (the backfill repeats the edge pixels).
+- The plane is placed upright facing its camera (camera roll is ignored at placement); the source placement reads the
+  clip's position and width at that frame, not its rotation. A deleted source layer / asset draws nothing.
+- No 2D "Depth Parallax" warp effect yet (it needs a second texture binding in the image shader; deferred).
+
+**Proof.**
+- Pure core: `src/core/scene3d/depthPlane.ts` (geometry, grid codec, depth-map maths, placement), the `depthPlane`
+  mesh kind in `meshes.ts`, textures through `evaluate.ts` / `interpolation.resolveScene3DTexture`, the twin in
+  `raycast.ts` + `shading.ts shadeScene3DTexturedPoint`. `npm run verify:depth-plane` (20 checks): the 16-bit grid
+  codec + validation; every vertex on the virtual eye's ray through its picture point (worst 2e-5 with offsets and
+  random relief), depthScale 0 = flat, the depth-1 point at (1 - depthScale) x D; front faces toward the eye, unit
+  normals, UVs; a step torn exactly along its column (fill / cut / fade) while a smooth ramp of the same range is
+  kept; fill: one back copy per near vertex on its eye ray at the far depth, no hole from the eye (cut leaves them);
+  area resampling (a linear ramp exact at the vertices), robust normalization (a 1e6 hot pixel does not flatten the
+  map: this caught a histogram bug), the grey round trip, the twin's bilinear sample and the rotation remap; the
+  fitted plane faces the orbit camera, its virtual eye IS the camera eye, the picture corners land on the footprint
+  (6 random cameras); through evaluateScene3D + the twin the camera sees exactly the picture (uv error under 1e-4
+  over 300 rays at strong relief: this caught the perspective-UV swim that led to projected texturing); a camera
+  truck moves a near point exactly 1 / (1 - depthScale) times a far one; the real resolveFrame maps a hidden 0.5x
+  video layer's frames (held outside the clip) onto the plane, a deleted source draws nothing; gpuPack, the twin's
+  solid / fringe / blend passes, the sanitizer round trip, the export collectors, the WGSL layering, purity.
+- `npm run gpu:depth-plane` (25 checks, local: Chrome + GPU; part B also ffmpeg + network on first run):
+  - part A, the real offscreen renderer: every module compiles; the textured pass == the CPU twin on interior pixels
+    (start view at relief 0.8: 0/255; an orbited camera over fill / cut / fade edges with a backdrop: max 0.62 /
+    0.62 / 0.92; a picture with alpha (solid + fringe): 0.83; a transparent plane: 0.82; a textured, lit ground
+    plane: 0.62); the start view == the picture's bilinear sample (0/255 over 41536 px) and == the plain image layer
+    (identical); a camera truck moves the near marker 33 px and the far one 17 px (ratio 1.94 vs 2 for depthScale
+    0.5, every marker within 0.35 px of its analytic projection); a video picture follows its hidden layer at 0.5x
+    (source frames 0, 0, 0, 3, 7, 14, 14 at comp 0, 6, 7, 12, 21, 35, 60) rotated 90 degrees upright, == twin; a second
+    device + out-of-order scrubs byte-identical; frames WITHOUT a textured surface (untextured scenes, shapes / text /
+    image, a video layer through the refactored upload path, a scene in a precomp) byte-identical to the pinned
+    pre-batch renderer (`84ee273`, renderer.ts + scene3dRenderer.ts bundled side by side); the Inspector controls edit
+    the node; a 160 x 120 plane renders in about 12 ms at 320 x 180;
+  - part B, the real app through the MCP with the real model: a photo FlashFX renders itself (near red sphere, gold
+    cube, far check wall); `agent.estimateDepth` on WebGPU fp16 in 8 to 11 s (the first estimate of a session, model output
+    518 x 294): sphere 1.00 > cube 0.70 > wall 0.04, near floor 0.69; clear argument errors; `agent.addDepthPlane`
+    (160 x 90 grid, 0.6 s after the estimate): the start view == the photo (mean abs diff 0.00, worst 0), the source
+    hidden by opacity 0, one undo step (redo restores); a camera truck moves the near sphere 366 px and the farther
+    cube 280 px; `.ffx` round trip byte-identical (the picture + depth asset ids are remapped on import: this caught a
+    real bug, fixed in `project-system/services/ffx.ts`); export_mp4 == render_frame (2.03 / 255); a VIDEO plane shows
+    the clip's own frame at every comp frame (0 levels vs the clip's render) and exports it (0.87 / 255); a dead model
+    host fails with "the depth model could not be loaded" and adds nothing.
+- Local founder-frame run (nothing committed; derivatives only in the OS temp dir): comp frame 100 of the founder
+  clip (source frame 100), 4.1 s on WebGPU fp16 with the model cached, a 478 x 850 map (mean depth 0.39). The man and
+  the rifle (barrel included) read clearly nearer than the range behind them, the shelter roof and its post on the
+  left sit at about his depth, the gravel is a smooth near (bottom) to far gradient, the sky and the far tree line are
+  0. A 90 x 160 plane was built from it. Expect the edge ghost of `fill` around him under a big move, and remember
+  the camera drifts slightly over the clip (B99 notes), so one depth frame fits the shots near it best.

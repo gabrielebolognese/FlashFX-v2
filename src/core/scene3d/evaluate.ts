@@ -12,10 +12,21 @@ import { isScene3DTransparent } from './shading';
 import { SCENE3D_GPU_LIGHTS } from './gpuPack';
 import { expandScene3DEmitters } from './kit/emitters';
 import type {
-  ResolvedScene3D, ResolvedScene3DLight, ResolvedScene3DMaterial, Scene3D, Scene3DCamera, Scene3DDrawItem, Scene3DMaterial, Scene3DMeshSource, Scene3DNode,
+  ResolvedScene3D, ResolvedScene3DLight, ResolvedScene3DMaterial, ResolvedScene3DTexture, Scene3D, Scene3DCamera, Scene3DDrawItem, Scene3DMaterial,
+  Scene3DMeshSource, Scene3DNode, Scene3DTexture,
 } from './types';
 
 export type Scene3DNumberEvaluator = (prop: AnimatableProperty, frame: number) => number;
+/** B100: resolves a material texture at a COMP frame (null = the source is missing: the item is not drawn). */
+export type Scene3DTextureResolver = (tex: Scene3DTexture, frame: number) => ResolvedScene3DTexture | null;
+
+/** B100: the resolver without a composition (harnesses): image assets pass through, video layers cannot resolve. */
+export const imageOnlyTextureResolver: Scene3DTextureResolver = (tex) => (tex.kind === 'image' ? { kind: 'image', assetId: tex.assetId } : null);
+
+/** B100: whether a mesh kind carries UVs (a material texture maps onto it). */
+export function meshTakesTexture(src: Scene3DMeshSource): boolean {
+  return src.kind === 'depthPlane' || src.kind === 'plane';
+}
 
 const DEG = Math.PI / 180;
 
@@ -123,6 +134,8 @@ export interface Scene3DEvalInput {
   width: number;
   height: number;
   evalNumber: Scene3DNumberEvaluator;
+  /** B100: material textures (default: image assets only). */
+  resolveTexture?: Scene3DTextureResolver;
 }
 
 export function evaluateScene3D(input: Scene3DEvalInput): ResolvedScene3D {
@@ -136,12 +149,19 @@ export function evaluateScene3D(input: Scene3DEvalInput): ResolvedScene3D {
 
   // Candidate items (node order, then B96 emitted pieces); the camera needs their boxes for its near / far.
   const pending: { id: string; source: Scene3DMeshSource; smooth: boolean; world: Mat4; nm: Mat4; material: ResolvedScene3DMaterial }[] = [];
+  const resolveTexture = input.resolveTexture ?? imageOnlyTextureResolver;
   for (const node of scene.nodes) {
     if (!node.mesh) continue;
     const w = worldsById.get(node.id);
     if (!w || !w.visible) continue;
     const material = resolveScene3DMaterial(node.material, sceneFrame, evalNumber);
     if (material.opacity <= 0) continue;
+    // B100: a textured surface needs its picture; a missing source (deleted layer / asset) draws nothing.
+    if (node.material?.texture && meshTakesTexture(node.mesh)) {
+      const tex = resolveTexture(node.material.texture, frame);
+      if (!tex) continue;
+      material.texture = tex;
+    }
     const nm = normalMatrix(w.world);
     if (!nm) continue; // zero scale: nothing to draw
     pending.push({ id: node.id, source: node.mesh, smooth: node.smooth === true, world: w.world, nm, material });

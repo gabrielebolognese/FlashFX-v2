@@ -8,6 +8,7 @@ import { normalizeMeshSource, SCENE3D_MESH_DEFAULTS } from './meshes';
 import { SCENE3D_FOV_MAX, SCENE3D_FOV_MIN } from './camera';
 import type {
   Scene3D, Scene3DCamera, Scene3DLight, Scene3DLightKind, Scene3DMaterial, Scene3DMeshSource, Scene3DNode, Scene3DNodeTransform, Scene3DPattern,
+  Scene3DTexture,
 } from './types';
 import { SCENE3D_LIGHT_KINDS } from './types';
 
@@ -150,6 +151,9 @@ export interface Scene3DMaterialSpec {
   emissiveColor?: Scene3DColorInput;
   emissiveIntensity?: number;
   opacity?: number;
+  /** B100: a picture on a mesh with UVs (depth plane, plane): { kind: "image", assetId } or { kind: "video", layerId }
+   *  (a video layer of the same composition); null removes it. */
+  texture?: Scene3DTexture | null;
 }
 export interface Scene3DNodeSpec {
   id?: string;
@@ -209,6 +213,19 @@ export function parsePattern(raw: unknown): Scene3DPattern {
   };
 }
 
+/** B100: a material texture reference from an agent spec or a saved value (throws a readable Error). */
+export function parseTexture(raw: unknown): Scene3DTexture {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) throw new Error('texture must be { kind: "image", assetId } or { kind: "video", layerId }');
+  const r = raw as Record<string, unknown>;
+  const str = (v: unknown, label: string): string => {
+    if (typeof v !== 'string' || !v.trim()) throw new Error(`texture ${label} must be a non-empty string`);
+    return v.trim().slice(0, 128);
+  };
+  if (r.kind === 'image') return { kind: 'image', assetId: str(r.assetId, 'assetId') };
+  if (r.kind === 'video') return { kind: 'video', layerId: str(r.layerId, 'layerId') };
+  throw new Error('texture kind must be image or video');
+}
+
 function setStatic(prop: AnimatableProperty, value: number, label: string, keyPath: string): AnimatableProperty {
   if (prop.keyframes.length > 0) throw new Error(`${label} is keyframed: change its keys with editor.setKeyframes (path "${keyPath}")`);
   return { ...prop, defaultValue: value };
@@ -223,6 +240,8 @@ function applyMaterialSpec(owner: string, base: Scene3DMaterial, spec: Scene3DMa
   if (spec.emissiveColor !== undefined) m.emissiveColor = parseSceneColor(spec.emissiveColor, 'emissiveColor');
   if (spec.emissiveIntensity !== undefined) m.emissiveIntensity = setStatic(m.emissiveIntensity, Math.max(0, finite(spec.emissiveIntensity, 'emissiveIntensity')), `emissiveIntensity of "${owner}"`, `${keyPrefix}.material.emissiveIntensity`);
   if (spec.opacity !== undefined) m.opacity = setStatic(m.opacity, Math.min(1, Math.max(0, finite(spec.opacity, 'opacity'))), `opacity of "${owner}"`, `${keyPrefix}.material.opacity`);
+  if (spec.texture === null) delete m.texture;
+  else if (spec.texture !== undefined) m.texture = parseTexture(spec.texture);
   return m;
 }
 

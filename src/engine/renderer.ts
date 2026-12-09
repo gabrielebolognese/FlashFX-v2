@@ -44,7 +44,8 @@ import { frameScheduler } from './video/frameScheduler';
 import type { VideoFrameLookup } from './video/exportFrames';
 import { videoDecoderPool } from './video/videoDecoderPool';
 import { FLOW_WARP_SHADER, FLOW_UNIFORM_SIZE } from './video/opticalFlow';
-import { Scene3DRenderer } from './scene3dRenderer';
+import { Scene3DRenderer, type Scene3DTextureBinding } from './scene3dRenderer';
+import type { ResolvedScene3DTexture } from '../core/scene3d/types';
 import { shapeSdfParams, SDF_STAR } from '../core/shapeSdf';
 
 const BG_MAX_LAYERS = 10;
@@ -4470,9 +4471,28 @@ export class WebGPURenderer {
     // A scene with nothing visible (or scene3d unavailable on this device) yields no view: the layer draws
     // nothing. Frames without a scene3d layer never reach the mesh pass.
     const sceneViews = new Map<string, GPUTextureView>();
+    // B100: textured surfaces (depth planes): an image asset through the image texture cache, a video layer's frame
+    // through the video texture cache under its own key (kept alive by the retain below like a video layer's).
+    const sceneVideoKeys = new Set<string>();
+    const sceneTextures = (sceneLayerId: string) => (tex: ResolvedScene3DTexture): Scene3DTextureBinding | null => {
+      if (tex.kind === 'image') {
+        const bitmap = mediaAssetManager.getImageBitmap(tex.assetId);
+        if (!bitmap) return null;
+        const t = this.getOrCreateImageTexture(gpu, tex.assetId, bitmap, bitmap.width, bitmap.height);
+        return t ? { view: t.createView(), rotation: 0 } : null;
+      }
+      const key = `${sceneLayerId}:s3dtex:${tex.layerId}`;
+      sceneVideoKeys.add(key);
+      this.syncVideoTexture(key, tex.assetId, tex.sourceFrame, tex.playbackRate);
+      const t = this.videoTex.getTexture(key);
+      if (!t) return null;
+      // Container rotation as for a video layer: export decodes the original coded frame, preview may use the upright proxy.
+      const rotation = this.exportMode ? (videoDecoderPool.getMetadata(tex.assetId)?.rotation ?? 0) : videoDecoderPool.getSourceRotation(tex.assetId);
+      return { view: t.createView(), rotation };
+    };
     for (const layer of frame.layers) {
       if (layer.layerType !== 'scene3d' || !layer.scene3d || sceneViews.has(layer.id)) continue;
-      const view = this.scene3d.render(device, gpu.format, layer.id, layer.scene3d);
+      const view = this.scene3d.render(device, gpu.format, layer.id, layer.scene3d, sceneTextures(layer.id));
       if (view) sceneViews.set(layer.id, view);
     }
     // Once per top-level frame (every nested precomp rendered above): free scene textures no longer drawn.
@@ -4688,6 +4708,7 @@ export class WebGPURenderer {
     // and its frame-blend ':fbw' companion (see tryFlowWarp) so an active blend layer isn't dropped.
     const liveVideoIds = new Set<string>();
     for (const v of videoLayers) { liveVideoIds.add(v.layer.id); liveVideoIds.add(`${v.layer.id}:fbw`); }
+    for (const k of sceneVideoKeys) liveVideoIds.add(k); // B100: video pictures on scene3d surfaces
     this.videoTex.retainOnly(liveVideoIds);
 
     const videoBindGroups: (GPUBindGroup | null)[] = [];
@@ -4702,60 +4723,7 @@ export class WebGPURenderer {
         }
 
         const sourceFrame = video.sourceFrame;
-        // B98: asset-aware, so a layer moving between its source and its flow-bake asset re-uploads.
-        const currentIdx = this.videoTex.getCurrentFrameIndex(vidLayer.id, video.assetId);
-        if (this.frameSource) {
-          // B68: export / render_frame. The exact frame comes from the run's own source (decoded
-          // before this render); the preview scheduler is neither read nor told about it.
-          if (currentIdx !== sourceFrame) {
-            const exact = this.frameSource.getFrame(video.assetId, sourceFrame);
-            if (exact) this.videoTex.uploadFrame(vidLayer.id, sourceFrame, exact, video.assetId);
-          }
-        } else {
-          // Report the exact resolved source frame so the scheduler prefetches from
-          // the same trim/offset/rate the renderer draws (single mapping source).
-          frameScheduler.reportVideoRequirement(vidLayer.id, video.assetId, sourceFrame, video.playbackRate);
-
-          if (this.presentLatest) {
-            // Audio-master: display the newest decoded frame ≤ target and drop the
-            // rest; hold the current texture on a miss - never block. Selection is
-            // PER LAYER (two layers on one asset can need different source frames).
-            const pick = frameScheduler.getPresentableFrame(
-              video.assetId,
-              sourceFrame,
-              currentIdx < 0 ? null : currentIdx,
-              WebGPURenderer.PRESENT_MAX_DISTANCE
-            );
-            if (pick && pick.index !== currentIdx) {
-              this.videoTex.uploadFrame(vidLayer.id, pick.index, pick.frame, video.assetId);
-            }
-          } else if (currentIdx !== sourceFrame) {
-            // Classic path: request the EXACT source frame; only upload when the texture doesn't already
-            // hold it (avoids a redundant GPU copy every render while paused).
-            const videoFrame = frameScheduler.getFrame(video.assetId, sourceFrame);
-            if (videoFrame) {
-              this.videoTex.uploadFrame(vidLayer.id, sourceFrame, videoFrame, video.assetId);
-            } else {
-              // Exact frame not decoded yet: show the freshest decoded frame <= target (drop-to-newest)
-              // instead of FREEZING, then upgrade to exact on a later tick. During a SCRUB allow ANY
-              // distance so a far seek snaps to the nearest decoded keyframe (frameScheduler prefetches it)
-              // rather than holding the pre-jump frame; during playback keep the tight window so a miss
-              // never shows a stale frame.
-              const maxDist = frameScheduler.isScrubbingNow()
-                ? Number.MAX_SAFE_INTEGER
-                : WebGPURenderer.PRESENT_MAX_DISTANCE;
-              const pick = frameScheduler.getPresentableFrame(
-                video.assetId,
-                sourceFrame,
-                currentIdx < 0 ? null : currentIdx,
-                maxDist
-              );
-              if (pick && pick.index !== currentIdx) {
-                this.videoTex.uploadFrame(vidLayer.id, pick.index, pick.frame, video.assetId);
-              }
-            }
-          }
-        }
+        this.syncVideoTexture(vidLayer.id, video.assetId, sourceFrame, video.playbackRate);
 
         const gpuTexture = this.videoTex.getTexture(vidLayer.id);
         if (!gpuTexture) {
@@ -5920,6 +5888,69 @@ export class WebGPURenderer {
 
     this.textTextureCache.set(cacheKey, gpuTexture, width * height * 4);
     return gpuTexture;
+  }
+
+  /**
+   * Bring the video texture cache entry `key` to the source frame `sourceFrame` of `assetId` (the video bucket's
+   * per-layer upload; B100 scene3d video textures use it too). Export / render_frame read the exact frame from
+   * their own source; the preview reports the requirement to the scheduler (prefetch) and shows the exact frame,
+   * else the freshest decoded one within the presentation window.
+   */
+  private syncVideoTexture(key: string, assetId: string, sourceFrame: number, playbackRate: number): void {
+    // B98: asset-aware, so a layer moving between its source and its flow-bake asset re-uploads.
+    const currentIdx = this.videoTex.getCurrentFrameIndex(key, assetId);
+    if (this.frameSource) {
+      // B68: export / render_frame. The exact frame comes from the run's own source (decoded
+      // before this render); the preview scheduler is neither read nor told about it.
+      if (currentIdx !== sourceFrame) {
+        const exact = this.frameSource.getFrame(assetId, sourceFrame);
+        if (exact) this.videoTex.uploadFrame(key, sourceFrame, exact, assetId);
+      }
+      return;
+    }
+    // Report the exact resolved source frame so the scheduler prefetches from
+    // the same trim/offset/rate the renderer draws (single mapping source).
+    frameScheduler.reportVideoRequirement(key, assetId, sourceFrame, playbackRate);
+
+    if (this.presentLatest) {
+      // Audio-master: display the newest decoded frame ≤ target and drop the
+      // rest; hold the current texture on a miss - never block. Selection is
+      // PER LAYER (two layers on one asset can need different source frames).
+      const pick = frameScheduler.getPresentableFrame(
+        assetId,
+        sourceFrame,
+        currentIdx < 0 ? null : currentIdx,
+        WebGPURenderer.PRESENT_MAX_DISTANCE
+      );
+      if (pick && pick.index !== currentIdx) {
+        this.videoTex.uploadFrame(key, pick.index, pick.frame, assetId);
+      }
+    } else if (currentIdx !== sourceFrame) {
+      // Classic path: request the EXACT source frame; only upload when the texture doesn't already
+      // hold it (avoids a redundant GPU copy every render while paused).
+      const videoFrame = frameScheduler.getFrame(assetId, sourceFrame);
+      if (videoFrame) {
+        this.videoTex.uploadFrame(key, sourceFrame, videoFrame, assetId);
+      } else {
+        // Exact frame not decoded yet: show the freshest decoded frame <= target (drop-to-newest)
+        // instead of FREEZING, then upgrade to exact on a later tick. During a SCRUB allow ANY
+        // distance so a far seek snaps to the nearest decoded keyframe (frameScheduler prefetches it)
+        // rather than holding the pre-jump frame; during playback keep the tight window so a miss
+        // never shows a stale frame.
+        const maxDist = frameScheduler.isScrubbingNow()
+          ? Number.MAX_SAFE_INTEGER
+          : WebGPURenderer.PRESENT_MAX_DISTANCE;
+        const pick = frameScheduler.getPresentableFrame(
+          assetId,
+          sourceFrame,
+          currentIdx < 0 ? null : currentIdx,
+          maxDist
+        );
+        if (pick && pick.index !== currentIdx) {
+          this.videoTex.uploadFrame(key, pick.index, pick.frame, assetId);
+        }
+      }
+    }
   }
 
   private getOrCreateImageTexture(

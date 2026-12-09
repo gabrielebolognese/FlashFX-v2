@@ -63,6 +63,7 @@ import { resolveStyleColor, type StyleLookup } from './styles';
 import type { PrecompLayer, BeamLayer, ResolvedEffect } from './types';
 import { straightBeam, lightningPath } from './beam/beamGeometry';
 import { evaluateScene3D } from './scene3d/evaluate';
+import type { ResolvedScene3DTexture, Scene3DTexture } from './scene3d/types';
 import { resolveDominantColor, resolveShapeFill, resolveShapePattern, hexToVec4 } from './material';
 import { getMotionBlur } from './layerSwitches';
 import { evaluateBinding as evaluateProceduralBinding } from '../procedural/engine';
@@ -911,6 +912,22 @@ function resolveVideoLayer(layer: VideoLayer, frame: number, compositionFrameRat
  *  frame-blended clip's frame A; a flow bake is ignored). Used to find the source range a matte bake needs. */
 export function videoLayerSourceFrame(layer: VideoLayer, frame: number, compositionFrameRate: number): number {
   return resolveVideoLayer(layer, frame, compositionFrameRate, false)?.sourceFrame ?? 0;
+}
+
+/**
+ * B100: a Scene3D material texture at a comp frame. An image asset passes through; a video LAYER of this
+ * composition resolves to the frame it shows there through its own timing (trim, speed, reverse, freeze, Time
+ * Remap, flow bake; frame A of a blend), held at its first / last frame outside the clip so the picture never
+ * vanishes and the source layer may be hidden. Null when the layer is gone or is not a video layer.
+ */
+export function resolveScene3DTexture(tex: Scene3DTexture, frame: number, compositionFrameRate: number): ResolvedScene3DTexture | null {
+  if (tex.kind === 'image') return { kind: 'image', assetId: tex.assetId };
+  const l = _layerById.get(tex.layerId);
+  if (!l || l.type !== 'video') return null;
+  const f = Math.max(l.inPoint, Math.min(Math.max(l.inPoint, l.outPoint - 1), frame));
+  const v = resolveVideoLayer(l, f, compositionFrameRate, true);
+  if (!v) return null;
+  return { kind: 'video', layerId: l.id, assetId: v.assetId, sourceFrame: v.sourceFrame, playbackRate: v.playbackRate, width: v.sourceWidth, height: v.sourceHeight };
 }
 
 /** B98: the fractional source position (source frames, clamped into the source) a video layer shows at a comp
@@ -2097,6 +2114,7 @@ export function resolveFrame(composition: Composition, frame: number, ctx?: Reso
           width: settings.width,
           height: settings.height,
           evalNumber: (p, f) => evaluateNumber(p, f),
+          resolveTexture: (tex, f) => resolveScene3DTexture(tex, f, settings.frameRate),
         });
         const scene3d = { ...scene3dEval, ...videoEffectsField(layer, frame) };
         resolvedLayers.push({

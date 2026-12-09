@@ -79,6 +79,9 @@ interface ExportDecodeLayer {
   } | null;
   /** A precomp layer's nested resolved frame (B68: its video layers are decoded too). */
   precomp?: { renderFrame: { layers: ExportDecodeLayer[] } | null } | null;
+  /** B100: a scene3d layer's draw items; a textured surface's picture is decoded / loaded too. */
+  scene3d?: { items: { material: { texture?: { kind: string; assetId: string; sourceFrame?: number } } }[] } | null;
+  image?: { assetId: string } | null;
 }
 
 /**
@@ -103,6 +106,13 @@ export function collectExportVideoDecodes(layers: ExportDecodeLayer[]): VideoDec
         add(assetId, sourceFrame);
         if (sourceFrameB != null && blendMix) add(assetId, sourceFrameB);
       }
+      // B100: a depth plane (any textured scene3d surface) showing a video layer's frame.
+      if (layer.layerType === 'scene3d' && layer.scene3d) {
+        for (const it of layer.scene3d.items) {
+          const t = it.material.texture;
+          if (t && t.kind === 'video' && typeof t.sourceFrame === 'number') add(t.assetId, t.sourceFrame);
+        }
+      }
       // Video inside a precomp renders in the nested pre-pass: it needs its frames as well. The
       // resolver already caps nesting; the depth guard is a backstop.
       const nested = layer.precomp?.renderFrame?.layers;
@@ -111,6 +121,31 @@ export function collectExportVideoDecodes(layers: ExportDecodeLayer[]): VideoDec
   };
   walk(layers, 0);
   return reqs;
+}
+
+/**
+ * B100: the image assets a resolved composition frame draws (image layers + textured scene3d surfaces, video
+ * inside precomps included), deduped: the exporter / render_frame make them resident before rendering.
+ */
+export function collectExportImageAssets(layers: ExportDecodeLayer[]): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const add = (id: string) => { if (id && !seen.has(id)) { seen.add(id); out.push(id); } };
+  const walk = (list: ExportDecodeLayer[], depth: number) => {
+    for (const layer of list) {
+      if (layer.layerType === 'image' && layer.image?.assetId) add(layer.image.assetId);
+      if (layer.layerType === 'scene3d' && layer.scene3d) {
+        for (const it of layer.scene3d.items) {
+          const t = it.material.texture;
+          if (t && t.kind === 'image') add(t.assetId);
+        }
+      }
+      const nested = layer.precomp?.renderFrame?.layers;
+      if (nested && depth < 16) walk(nested, depth + 1);
+    }
+  };
+  walk(layers, 0);
+  return out;
 }
 
 // ---- FPS resample (preserve real duration when export fps != composition fps) ----

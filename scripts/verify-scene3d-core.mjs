@@ -621,7 +621,8 @@ try {
   });
   check('renderer + store wiring: the renderer draws scene3d through its mesh pre-pass + the image bucket (B95), own track type', () => {
     const renderer = readFileSync('src/engine/renderer.ts', 'utf8');
-    assert.match(renderer, /this\.scene3d\.render\(device, gpu\.format, layer\.id, layer\.scene3d\)/);
+    // (B100 passes the texture provider for textured surfaces as a fifth argument.)
+    assert.match(renderer, /this\.scene3d\.render\(device, gpu\.format, layer\.id, layer\.scene3d(, sceneTextures\(layer\.id\))?\)/);
     assert.match(renderer, /if \(sceneViews\.has\(layer\.id\)\) imageLayers\.push\(\{ index: i, layer \}\);/);
     const store = readFileSync('src/store/editor.ts', 'utf8');
     assert.match(store, /case 'scene3d': return 'scene3d';/);

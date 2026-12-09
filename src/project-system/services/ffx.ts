@@ -91,6 +91,17 @@ function remapLayerAssetId(layer: Layer, assetIdMap: Map<string, string>): void 
   } else if (layer.type === 'audio') {
     const mapped = assetIdMap.get(layer.audio.assetId);
     if (mapped) layer.audio.assetId = mapped;
+  } else if (layer.type === 'scene3d' && layer.scene3d && Array.isArray(layer.scene3d.nodes)) {
+    // B100: an image picture on a textured surface, and the depth map a depth plane was baked from (a video picture
+    // names a LAYER, whose id the bundle keeps).
+    for (const node of layer.scene3d.nodes) {
+      const tex = node.material?.texture;
+      const mappedTex = tex && tex.kind === 'image' ? assetIdMap.get(tex.assetId) : undefined;
+      if (node.material && tex && tex.kind === 'image' && mappedTex) node.material.texture = { kind: 'image', assetId: mappedTex };
+      const mesh = node.mesh;
+      const mappedDepth = mesh && mesh.kind === 'depthPlane' && mesh.depthAssetId ? assetIdMap.get(mesh.depthAssetId) : undefined;
+      if (mesh && mesh.kind === 'depthPlane' && mappedDepth) node.mesh = { ...mesh, depthAssetId: mappedDepth };
+    }
   }
 }
 

@@ -8,7 +8,11 @@ import earcut from 'earcut';
 import type { Vec2, Vec3 } from '../mat4';
 import { mulberry32 } from '../shapeModifiers';
 import type { Scene3DMeshData, Scene3DMeshSource, Scene3DPrimitiveKind, Scene3DTextShape } from './types';
-import { SCENE3D_PRIMITIVES } from './types';
+import { SCENE3D_DEPTH_EDGES, SCENE3D_PRIMITIVES } from './types';
+import {
+  buildDepthPlaneGeometry, decodeDepthGrid, depthPlaneEyeDistance, depthPlaneHeight, encodeDepthGrid, DEPTH_FOV_MAX, DEPTH_FOV_MIN, DEPTH_GRID_MAX, DEPTH_GRID_MIN,
+  DEPTH_PLANE_DEFAULTS, DEPTH_SCALE_MAX,
+} from './depthPlane';
 
 const MIN_SIZE = 1e-4;
 const MAX_SIZE = 1e5;
@@ -30,6 +34,7 @@ export const SCENE3D_MESH_DEFAULTS: { [K in Scene3DPrimitiveKind]: Extract<Scene
   extrude: { kind: 'extrude', points: [[-0.5, -0.5], [0.5, -0.5], [0.5, 0.5], [-0.5, 0.5]], depth: 0.3 },
   rock: { kind: 'rock', radius: 0.15, detail: 0, seed: 1, roughness: 0.3 },
   text3d: { kind: 'text3d', text: '', font: 'Bebas Neue', weight: 400, size: 1, depth: 0.25, chamfer: 0, shapes: [] },
+  depthPlane: { kind: 'depthPlane', ...DEPTH_PLANE_DEFAULTS, grid: encodeDepthGrid([0, 0, 0, 0], 2, 2) },
 };
 
 /** Primitives whose surface is curved (built smooth, flat-faceted unless `smooth`). */
@@ -248,6 +253,39 @@ export function normalizeMeshSource(raw: unknown): Scene3DMeshSource {
       const depth = size(raw, 'depth', d.depth);
       const chamfer = size(raw, 'chamfer', d.chamfer, true);
       return { kind: 'text3d', text, font, weight: Math.min(900, Math.max(100, Math.round(weight))), size: size(raw, 'size', d.size), depth, chamfer: Math.min(chamfer, depth * 0.45), shapes };
+    }
+    case 'depthPlane': {
+      const d = SCENE3D_MESH_DEFAULTS.depthPlane;
+      const g = raw.grid;
+      if (!isObj(g)) throw new Error('a depthPlane mesh needs its depth grid baked from a depth map: create it with agent.addDepthPlane (or editor.addScene3DDepthPlane with a grid)');
+      if (typeof g.cols !== 'number' || typeof g.rows !== 'number' || !Number.isInteger(g.cols) || !Number.isInteger(g.rows)
+        || g.cols < DEPTH_GRID_MIN || g.rows < DEPTH_GRID_MIN || g.cols > DEPTH_GRID_MAX || g.rows > DEPTH_GRID_MAX) {
+        throw new Error(`depthPlane grid cols / rows must be whole numbers ${DEPTH_GRID_MIN}..${DEPTH_GRID_MAX}`);
+      }
+      const grid = { cols: g.cols, rows: g.rows, data: typeof g.data === 'string' ? g.data : '' };
+      if (!decodeDepthGrid(grid)) throw new Error(`depthPlane grid data must be base64 of ${g.cols} x ${g.rows} little-endian uint16 values`);
+      const num = (key: string, def: number, lo: number, hi: number) => {
+        const v = raw[key];
+        if (v === undefined) return def;
+        if (typeof v !== 'number' || !Number.isFinite(v)) throw new Error(`mesh ${key} must be a finite number`);
+        return Math.min(hi, Math.max(lo, v));
+      };
+      const edge = raw.edge === undefined ? d.edge : raw.edge;
+      if (typeof edge !== 'string' || !(SCENE3D_DEPTH_EDGES as readonly string[]).includes(edge)) throw new Error(`depthPlane edge must be one of ${SCENE3D_DEPTH_EDGES.join(', ')}`);
+      const depthAssetId = typeof raw.depthAssetId === 'string' && raw.depthAssetId ? raw.depthAssetId.slice(0, 128) : undefined;
+      return {
+        kind: 'depthPlane',
+        width: size(raw, 'width', d.width),
+        aspect: num('aspect', d.aspect, 0.01, 100),
+        fov: num('fov', d.fov, DEPTH_FOV_MIN, DEPTH_FOV_MAX),
+        ...(raw.offsetX !== undefined && raw.offsetX !== 0 ? { offsetX: num('offsetX', 0, -MAX_SIZE, MAX_SIZE) } : {}),
+        ...(raw.offsetY !== undefined && raw.offsetY !== 0 ? { offsetY: num('offsetY', 0, -MAX_SIZE, MAX_SIZE) } : {}),
+        depthScale: num('depthScale', d.depthScale, 0, DEPTH_SCALE_MAX),
+        edge: edge as typeof d.edge,
+        edgeThreshold: num('edgeThreshold', d.edgeThreshold, 1e-4, 10),
+        grid,
+        ...(depthAssetId ? { depthAssetId } : {}),
+      };
     }
   }
 }
@@ -591,8 +629,41 @@ export function flattenMesh(positions: ArrayLike<number>, indices: ArrayLike<num
   return { positions: pos, normals: nrm, indices: idx };
 }
 
+function meshBounds(pos: ArrayLike<number>): { min: Vec3; max: Vec3 } {
+  const min: Vec3 = [Infinity, Infinity, Infinity], max: Vec3 = [-Infinity, -Infinity, -Infinity];
+  for (let i = 0; i < pos.length; i += 3) {
+    for (let k = 0; k < 3; k++) {
+      if (pos[i + k] < min[k]) min[k] = pos[i + k];
+      if (pos[i + k] > max[k]) max[k] = pos[i + k];
+    }
+  }
+  return { min, max };
+}
+
+/** B100: the depth plane's relief (depthPlane.ts), with UVs + per-vertex alpha. A malformed grid (never produced
+ *  by normalizeMeshSource) gives an empty mesh. */
+function buildDepthPlaneMesh(src: Extract<Scene3DMeshSource, { kind: 'depthPlane' }>, key: string): Scene3DMeshData {
+  const g = buildDepthPlaneGeometry(src);
+  const positions = g?.positions ?? new Float32Array(0);
+  return {
+    key,
+    positions,
+    normals: g?.normals ?? new Float32Array(0),
+    indices: g?.indices ?? new Uint32Array(0),
+    vertexCount: positions.length / 3,
+    triangleCount: (g?.indices.length ?? 0) / 3,
+    bounds: positions.length ? meshBounds(positions) : { min: [0, 0, 0], max: [0, 0, 0] },
+    closed: false,
+    uvs: g?.uvs ?? new Float32Array(0),
+    alphas: g?.alphas ?? new Float32Array(0),
+    minAlpha: g?.minAlpha ?? 1,
+    projection: { eye: depthPlaneEyeDistance(src), offsetX: src.offsetX ?? 0, offsetY: src.offsetY ?? 0, width: src.width, height: depthPlaneHeight(src) },
+  };
+}
+
 /** Build a mesh (uncached). `smooth` only matters for curved primitives. */
 export function buildScene3DMesh(src: Scene3DMeshSource, smooth = false): Scene3DMeshData {
+  if (src.kind === 'depthPlane') return buildDepthPlaneMesh(src, scene3dMeshKey(src, smooth));
   const b = new MeshBuilder();
   switch (src.kind) {
     case 'box': buildBox(b, src.width, src.height, src.depth); break;
@@ -608,23 +679,30 @@ export function buildScene3DMesh(src: Scene3DMeshSource, smooth = false): Scene3
   let pos: number[] = b.pos, nrm: number[] = b.nrm, idx: number[] = b.idx;
   // Curved primitives are flat-faceted unless smooth; a rock is always faceted (its vertex normals are radial).
   if ((isCurvedPrimitive(src.kind) && !smooth) || src.kind === 'rock') ({ positions: pos, normals: nrm, indices: idx } = flattenMesh(b.pos, b.idx));
-  const min: Vec3 = [Infinity, Infinity, Infinity], max: Vec3 = [-Infinity, -Infinity, -Infinity];
-  for (let i = 0; i < pos.length; i += 3) {
-    for (let k = 0; k < 3; k++) {
-      if (pos[i + k] < min[k]) min[k] = pos[i + k];
-      if (pos[i + k] > max[k]) max[k] = pos[i + k];
-    }
-  }
-  return {
+  const mesh: Scene3DMeshData = {
     key: scene3dMeshKey(src, smooth),
     positions: Float32Array.from(pos),
     normals: Float32Array.from(nrm),
     indices: Uint32Array.from(idx),
     vertexCount: pos.length / 3,
     triangleCount: idx.length / 3,
-    bounds: { min, max },
+    bounds: meshBounds(pos),
     closed: src.kind !== 'plane',
   };
+  if (src.kind === 'plane') {
+    // B100: a plane takes a texture too (seen from above with the default camera: u along +X, v along +Z, so the
+    // picture's top edge is the far edge).
+    const n = mesh.vertexCount;
+    const uvs = new Float32Array(n * 2);
+    for (let i = 0; i < n; i++) {
+      uvs[i * 2] = pos[i * 3] / src.width + 0.5;
+      uvs[i * 2 + 1] = pos[i * 3 + 2] / src.depth + 0.5;
+    }
+    mesh.uvs = uvs;
+    mesh.alphas = new Float32Array(n).fill(1);
+    mesh.minAlpha = 1;
+  }
+  return mesh;
 }
 
 // Sources are immutable document values (an edit makes a new object), so the JSON of one object never changes:

@@ -18,8 +18,26 @@
 import type { AnimatableProperty, ImageFilters, ResolvedEffect } from '../types';
 import type { Mat4, Vec2, Vec3 } from '../mat4';
 
-export type Scene3DPrimitiveKind = 'box' | 'sphere' | 'cylinder' | 'cone' | 'capsule' | 'plane' | 'extrude' | 'rock' | 'text3d';
-export const SCENE3D_PRIMITIVES: readonly Scene3DPrimitiveKind[] = ['box', 'sphere', 'cylinder', 'cone', 'capsule', 'plane', 'extrude', 'rock', 'text3d'];
+export type Scene3DPrimitiveKind = 'box' | 'sphere' | 'cylinder' | 'cone' | 'capsule' | 'plane' | 'extrude' | 'rock' | 'text3d' | 'depthPlane';
+export const SCENE3D_PRIMITIVES: readonly Scene3DPrimitiveKind[] = ['box', 'sphere', 'cylinder', 'cone', 'capsule', 'plane', 'extrude', 'rock', 'text3d', 'depthPlane'];
+
+/** B100: how a depth plane treats a depth discontinuity (a triangle spanning a jump in depth): 'fill' tears it and
+ *  backfills the torn cell at the far depth (no holes, default), 'cut' tears it open (what is behind shows),
+ *  'fade' tears it and fades the border around the tear, 'keep' stretches across (a rubber sheet). */
+export type Scene3DDepthEdge = 'fill' | 'cut' | 'fade' | 'keep';
+export const SCENE3D_DEPTH_EDGES: readonly Scene3DDepthEdge[] = ['fill', 'cut', 'fade', 'keep'];
+
+/**
+ * B100: a depth grid baked into a depth plane (one value per vertex), so resolve and export never wait for an
+ * image decode or a model. `data` = base64 of cols x rows little-endian uint16, row-major from the TOP row of
+ * the picture; 0 = farthest, 65535 = nearest (normalized relative inverse depth, what monocular depth models
+ * predict).
+ */
+export interface Scene3DDepthGrid {
+  cols: number;
+  rows: number;
+  data: string;
+}
 
 /** B96: one glyph island of a 3D text mesh: its outline + the counters inside it (O, A, R), scene units, y-up. */
 export interface Scene3DTextShape {
@@ -54,7 +72,35 @@ export type Scene3DMeshSource =
    *  `font`, `weight` and `size` (the em size, scene units) record what they were baked from. Centred on the
    *  node origin in XY, extruded along Z by `depth` (caps face +Z / -Z), with an optional 45-degree `chamfer`
    *  (scene units, shrunk where a glyph is too thin for it) on both cap edges. */
-  | { kind: 'text3d'; text: string; font: string; weight: number; size: number; depth: number; chamfer: number; shapes: Scene3DTextShape[] };
+  | { kind: 'text3d'; text: string; font: string; weight: number; size: number; depth: number; chamfer: number; shapes: Scene3DTextShape[] }
+  /** B100: a picture turned into 2.5D relief: a grid of cols x rows vertices (the baked depth `grid`) built
+   *  along the pixel rays of a virtual camera, so from that camera's eye (local (0, 0, D), looking down -Z,
+   *  D = height / (2 tan(fov / 2)), height = width / aspect) the picture looks exactly flat and undistorted,
+   *  while any other viewpoint gives real parallax. The far plane (depth 0) lies in z = 0 with its centre on
+   *  the node origin, `width` x `width / aspect` scene units, facing +Z; a vertex of depth d sits at distance
+   *  D / (1 + d x depthScale / (1 - depthScale)) from the eye (depthScale 0 = flat; the nearest point at
+   *  (1 - depthScale) x D). Triangles whose relative disparity (D / distance) varies by more than
+   *  `edgeThreshold` span a depth discontinuity: `edge` 'fill' replaces each by a copy pushed back (along the
+   *  eye's rays) to its far side, so the foreground tears free of the background without leaving a hole; 'cut'
+   *  drops them; 'fade' drops them and fades the vertices around the cut to transparent; 'keep' stretches
+   *  across (a rubber sheet). The picture is projected from the eye, so the start view is exact. Has UVs (u right, v
+   *  down) for a material texture. `depthAssetId` records the depth-map image asset the grid came from.
+   *  `offsetX` / `offsetY` move the picture's centre on the far plane (scene units) while the eye stays on the
+   *  node's Z axis: a picture placed off-centre in the view (where its clip sat in the frame) is still seen
+   *  undistorted from the eye. D then = height / (2 tan(fov / 2)) all the same. */
+  | {
+    kind: 'depthPlane';
+    width: number;
+    aspect: number;
+    fov: number;
+    offsetX?: number;
+    offsetY?: number;
+    depthScale: number;
+    edge: Scene3DDepthEdge;
+    edgeThreshold: number;
+    grid: Scene3DDepthGrid;
+    depthAssetId?: string;
+  };
 
 /** Procedural surface pattern, evaluated in the mesh's OBJECT space (it sticks to the mesh as it moves). */
 export interface Scene3DPattern {
@@ -71,8 +117,18 @@ export interface Scene3DPattern {
   width?: number;
 }
 
+/**
+ * B100: a picture on a mesh with UVs (a depth plane, a plane): an image asset, or the current frame of a VIDEO
+ * LAYER of the same composition (the frame that layer shows at the comp frame, through its own clip timing:
+ * trim, speed, reverse, freeze, Time Remap, flow bake; held at its first / last frame outside the clip, so
+ * the source layer may be hidden). Meshes without UVs ignore it.
+ */
+export type Scene3DTexture =
+  | { kind: 'image'; assetId: string }
+  | { kind: 'video'; layerId: string };
+
 export interface Scene3DMaterial {
-  /** Straight rgb 0..1. */
+  /** Straight rgb 0..1. With a texture: a tint multiplied with the picture (white = the picture as is). */
   baseColor: Vec3;
   pattern?: Scene3DPattern;
   /** How much the lights shade the surface: 0 = flat unlit base colour, 1 = fully lit. */
@@ -82,6 +138,8 @@ export interface Scene3DMaterial {
   emissiveIntensity: AnimatableProperty;
   /** 0..1. Keyframable. */
   opacity: AnimatableProperty;
+  /** B100: the picture on the surface (meshes with UVs only). Replaces the pattern there. */
+  texture?: Scene3DTexture;
 }
 
 /** Node transform channels (all keyframable numbers, keys in SCENE frames). Rotations in degrees, applied
@@ -295,9 +353,27 @@ export interface Scene3DMeshData {
   vertexCount: number;
   triangleCount: number;
   bounds: { min: Vec3; max: Vec3 };
-  /** A watertight solid (every edge shared by exactly two triangles); false only for the plane. */
+  /** A watertight solid (every edge shared by exactly two triangles); false for the plane and the depth plane. */
   closed: boolean;
+  /** B100: texture coordinates (u right, v down, 0..1), 2 per vertex; only meshes a texture can map onto. */
+  uvs?: Float32Array;
+  /** B100: per-vertex alpha (0..1) multiplied into a TEXTURED draw (the depth plane's 'fade' edges); present
+   *  whenever `uvs` is. */
+  alphas?: Float32Array;
+  /** B100: the smallest entry of `alphas` (1 without fading). */
+  minAlpha?: number;
+  /** B100 (depth plane): the picture is PROJECTED from the virtual eye at local (0, 0, eye): a surface point's UV is
+   *  the picture point it projects onto in z = 0 (exact from the eye at any relief, camera mapping elsewhere),
+   *  instead of the interpolated `uvs`. */
+  projection?: { eye: number; offsetX: number; offsetY: number; width: number; height: number };
 }
+
+/** B100: a material texture resolved at a frame (what the renderer binds). */
+export type ResolvedScene3DTexture =
+  | { kind: 'image'; assetId: string }
+  /** The source frame the video layer shows (decoder index of `assetId`, which is the flow-bake asset inside a
+   *  baked range). */
+  | { kind: 'video'; layerId: string; assetId: string; sourceFrame: number; playbackRate: number; width: number; height: number };
 
 export interface ResolvedScene3DMaterial {
   baseColor: Vec3;
@@ -309,6 +385,9 @@ export interface ResolvedScene3DMaterial {
   /** B96 (emitted dust puffs): alpha fades to 0 at `radius` from the object origin (object space), starting at
    *  radius x (1 - softness). Absent = hard surface. Makes the item transparent. */
   soft?: { radius: number; softness: number };
+  /** B100: the picture (only on items whose mesh has UVs): albedo = texel x baseColor, alpha x texel alpha x the
+   *  mesh's vertex alpha. Absent = the untextured model above. */
+  texture?: ResolvedScene3DTexture;
 }
 
 export interface ResolvedScene3DLight {

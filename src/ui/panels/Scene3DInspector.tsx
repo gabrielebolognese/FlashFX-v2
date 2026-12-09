@@ -5,7 +5,8 @@ import { useTimelineStore } from '../../store/timeline';
 import { evaluateNumber } from '../../core/interpolation';
 import { DragInput } from '../components/DragInput';
 import type { AnimatableProperty, Scene3DLayer } from '../../core/types';
-import type { Scene3DNode, Scene3DPrimitiveKind } from '../../core/scene3d/types';
+import type { Scene3DDepthEdge, Scene3DNode, Scene3DPrimitiveKind } from '../../core/scene3d/types';
+import { SCENE3D_DEPTH_EDGES } from '../../core/scene3d/types';
 import { sceneSecondsAt } from '../../core/scene3d/evaluate';
 import { speedSegmentsFromTime } from '../../core/scene3d/edit';
 import { isCurvedPrimitive } from '../../core/scene3d/meshes';
@@ -62,6 +63,50 @@ function depthOf(node: Scene3DNode, byId: Map<string, Scene3DNode>): number {
   let p = node.parentId;
   while (p && d < 32) { d++; p = byId.get(p)?.parentId ?? null; }
   return d;
+}
+
+const DEPTH_EDGE_LABELS: Record<Scene3DDepthEdge, string> = { fill: 'Fill', cut: 'Cut', fade: 'Fade', keep: 'Stretch' };
+const DEPTH_EDGE_HINTS: Record<Scene3DDepthEdge, string> = {
+  fill: 'Tear at depth jumps and fill behind (no holes)',
+  cut: 'Tear the surface open at depth jumps (what is behind shows)',
+  fade: 'Tear open and fade the torn border',
+  keep: 'Stretch across depth jumps (rubber sheet)',
+};
+
+/** B100: the selected depth plane's relief (depth scale, discontinuity handling) and its picture source. */
+function DepthPlaneControls({ layerId, node, guard }: { layerId: string; node: Scene3DNode; guard: (fn: () => void) => void }) {
+  const updateScene3DNode = useEditorStore((s) => s.updateScene3DNode);
+  const layers = useEditorStore((s) => s.composition.layers);
+  if (node.mesh?.kind !== 'depthPlane') return null;
+  const m = node.mesh;
+  const tex = node.material?.texture;
+  const source = !tex ? 'none' : tex.kind === 'video' ? `video layer "${layers.find((l) => l.id === tex.layerId)?.name ?? 'missing'}"` : 'an image asset';
+  const set = (patch: Record<string, unknown>) => guard(() => updateScene3DNode(layerId, node.id, { mesh: patch }));
+  return (
+    <div className="pt-2 space-y-1" data-depth-plane-controls>
+      <div className="text-[9.5px] text-slate-500 leading-tight">
+        Depth plane: {m.grid.cols} x {m.grid.rows} grid, picture from {source}. Move the camera for parallax.
+      </div>
+      <div>
+        <div className="flex justify-between text-[9.5px] text-slate-500"><span>Depth scale</span><span>{Math.round(m.depthScale * 100)}%</span></div>
+        <input type="range" min={0} max={95} value={Math.round(m.depthScale * 100)} onChange={(e) => set({ depthScale: +e.target.value / 100 })} className="w-full accent-[#f7b500]" data-depth-scale />
+      </div>
+      <div className="flex items-center gap-1">
+        <span className="text-[10px] text-slate-500 w-[64px]">Edges</span>
+        {SCENE3D_DEPTH_EDGES.map((e) => (
+          <button
+            key={e}
+            onClick={() => set({ edge: e })}
+            className={`flex-1 px-1 py-0.5 rounded border text-[10px] ${m.edge === e ? 'border-accent-dim bg-accent/[0.10] text-accent-hover' : 'bg-[#11151f] border-[#1c2230] text-slate-300 hover:border-accent-dim'}`}
+            title={DEPTH_EDGE_HINTS[e]}
+          >
+            {DEPTH_EDGE_LABELS[e]}
+          </button>
+        ))}
+      </div>
+      <DragInput label="Edge threshold" value={m.edgeThreshold} onChange={(v) => set({ edgeThreshold: v })} min={0.001} max={2} step={0.005} precision={3} className="flex-1" />
+    </div>
+  );
 }
 
 export function Scene3DInspector({ layer }: { layer: Scene3DLayer }) {
@@ -218,6 +263,7 @@ export function Scene3DInspector({ layer }: { layer: Scene3DLayer }) {
               <PropRow layerId={layer.id} label="Emissive" prop={sel.material.emissiveIntensity} path={`scene3d.nodes.${selIndex}.material.emissiveIntensity`} evalFrame={sceneFrame} keyFrame={sceneFrame} min={0} step={0.05} />
             </>
           )}
+          {sel.mesh?.kind === 'depthPlane' && <DepthPlaneControls layerId={layer.id} node={sel} guard={guard} />}
         </div>
       )}
 

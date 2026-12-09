@@ -1,0 +1,48 @@
+{
+  "id": "depth-parallax",
+  "name": "2.5D parallax move on a photo or a clip (depth plane + camera move)",
+  "category": "camera",
+  "description": "Turn an image or video layer into a 2.5D depth plane and move the camera through it: agent.addDepthPlane estimates the depth of the picture (Depth Anything V2 Small in the browser; a video uses its frame at the start frame and then plays its own frames on that relief), builds the plane in a NEW 3D scene layer that sits exactly where the source layer is (the start view is the picture itself), hides the source, and the scene camera then trucks sideways by `truck` scene units and dollies in by `dolly` (the plane's camera starts 6 units away), so near things slide past far ones. Depth jumps tear cleanly and are backfilled (edge 'fill'); depthScale sets the overall relief. Works best on pictures with clear foreground / background separation; moving subjects in a clip drift off their relief (one depth map per plane).",
+  "source": [
+    "Impact track brief (Dec 2026): footage stills turned into 2.5D parallax shots and the portal into the 3D world (B100)",
+    "r01 / r05 style camera push-ins on stills: the classic parallax photo move"
+  ],
+  "taste": [
+    "TASTE.md 3 Motion (one confident move: a slow push or truck with an ease, never a wobble)"
+  ],
+  "params": {
+    "layerId": { "type": "layerId", "description": "The image or video layer to turn into a depth plane." },
+    "truck": { "type": "number", "default": 0.5, "min": -3, "max": 3, "description": "Sideways camera move in scene units over the recipe (0 = none; the picture is about 3.8 units tall at the start)." },
+    "dolly": { "type": "number", "default": 0.8, "min": -4, "max": 4, "description": "Push in (positive) or pull out (negative), scene units, from the start distance 6." },
+    "depthScale": { "type": "number", "default": 0.5, "min": 0, "max": 0.95, "description": "Relief: how much nearer the nearest point is than the farthest (0 = flat)." },
+    "edge": { "type": "enum", "enum": ["fill", "cut", "fade", "keep"], "default": "fill", "description": "Depth jumps: fill (tear and backfill, no holes), cut (holes), fade (soft holes), keep (rubber sheet)." }
+  },
+  "length30": "90",
+  "checkFrames30": ["0", "45", "90"],
+  "clip": false,
+  "lets": {},
+  "steps": [
+    {
+      "id": "plane",
+      "action": "agent.addDepthPlane",
+      "args": { "layerId": "{{layerId}}", "options": { "frame": "{{start}}", "depthScale": "{{depthScale}}", "edge": "{{edge}}", "hideSource": true } }
+    },
+    { "let": { "S": "@plane.result.sceneLayerId" } },
+    {
+      "action": "editor.setKeyframes",
+      "args": { "layerId": "{{S}}", "propertyPath": "scene3d.camera.targetX", "keyframes": [
+        { "frame": "{{start}}", "value": 0, "ease": [0.42, 0, 0.58, 1] },
+        { "frame": "{{max(start + 1, end)}}", "value": "{{truck}}" }
+      ] }
+    },
+    {
+      "action": "editor.setKeyframes",
+      "args": { "layerId": "{{S}}", "propertyPath": "scene3d.camera.distance", "keyframes": [
+        { "frame": "{{start}}", "value": 6, "ease": [0.42, 0, 0.58, 1] },
+        { "frame": "{{max(start + 1, end)}}", "value": "{{max(0.5, 6 - dolly)}}" }
+      ] }
+    }
+  ],
+  "returns": { "sceneLayerId": "{{S}}", "nodeId": "{{@plane.result.nodeId}}", "depthAssetId": "{{@plane.result.depthAssetId}}" },
+  "example": { "params": { "layerId": "photo_1", "truck": 0.6, "dolly": 1.2 }, "startFrame": 0 }
+}

@@ -8,7 +8,7 @@ import type { AnimatableProperty, InterpolationType, Keyframe } from '../types';
 import type { Vec3 } from '../mat4';
 import { normalizeMeshSource } from './meshes';
 import { SCENE3D_FOV_MAX, SCENE3D_FOV_MIN } from './camera';
-import { createDefaultScene3D, makeCamera, parsePattern, SCENE3D_MAX_LIGHTS, SCENE3D_MAX_NODES } from './edit';
+import { createDefaultScene3D, makeCamera, parsePattern, parseTexture, SCENE3D_MAX_LIGHTS, SCENE3D_MAX_NODES } from './edit';
 import type { Scene3D, Scene3DCamera, Scene3DEmitter, Scene3DLight, Scene3DMaterial, Scene3DNode, Scene3DNodeTransform } from './types';
 import { SCENE3D_LIGHT_KINDS } from './types';
 import { isEmitterKind, normalizeEmitterParams, normalizeTriggers, SCENE3D_EMITTER_DIRECTION, SCENE3D_MAX_EMITTERS } from './kit/emitters';
@@ -97,6 +97,9 @@ function material(raw: unknown, owner: string): Scene3DMaterial {
   };
   if (r.pattern !== undefined) {
     try { m.pattern = parsePattern(r.pattern); } catch { /* drop a bad pattern */ }
+  }
+  if (r.texture !== undefined) {
+    try { m.texture = parseTexture(r.texture); } catch { /* drop a bad texture reference */ }
   }
   return m;
 }

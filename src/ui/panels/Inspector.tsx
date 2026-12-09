@@ -48,6 +48,7 @@ import { useSilenceStore } from '../../store/silenceStripper';
 import { useSilhouetteMatteStore } from '../../store/silhouetteMatte';
 import { useFlowBakeStore } from '../../store/flowBake';
 import { TrackerPanel } from './tracker/TrackerPanel';
+import { DepthPanel } from './depth/DepthPanel';
 import { BackgroundPanel } from './BackgroundPanel';
 import { ParticlePanel } from './ParticlePanel';
 import { ProceduralPanel } from './ProceduralPanel';
@@ -1910,6 +1911,7 @@ function VideoProperties({
         <FlowBakeRow layerId={layer.id} bake={video.flowBake} />
         <SilhouetteMatteButton layerId={layer.id} />
         <TrackerPanel layer={layer} />
+        <DepthPanel layer={layer} />
       </div>
     </Section>
   );
@@ -1970,6 +1972,7 @@ function ImageProperties({
       <Section title="Tools">
         <RemoveBackgroundButton layer={layer} />
         <ImageToolButtons layer={layer} />
+        <DepthPanel layer={layer} />
       </Section>
     </>
   );

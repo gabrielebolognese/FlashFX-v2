@@ -9,7 +9,7 @@ import { exportCompositionAudio, type EncodedAudio } from './audioMixer';
 import {
   normalizeExportDimensions, validateExportTiming,
   frameTimestampUs, frameDurationUs, isExportKeyframe,
-  collectExportVideoDecodes, exportOutputFrameCount, exportCompFrame,
+  collectExportVideoDecodes, collectExportImageAssets, exportOutputFrameCount, exportCompFrame,
 } from './exportMath';
 import {
   EXPORT_STALL_TIMEOUT_MS, EXPORT_QUEUE_HIGH, EXPORT_QUEUE_LOW, EXPORT_ACCEL_LADDER,
@@ -282,12 +282,8 @@ export async function exportToMp4(
         }
 
         // Images decode lazily, so ensure every image layer in THIS frame is resident before rendering.
-        const imageEnsures: Promise<unknown>[] = [];
-        for (const l of renderData.layers) {
-          if (l.layerType === 'image' && l.image?.assetId) {
-            imageEnsures.push(mediaAssetManager.ensureImageBitmap(l.image.assetId));
-          }
-        }
+        // (B100: plus pictures on textured scene3d surfaces, and images inside precomps.)
+        const imageEnsures: Promise<unknown>[] = collectExportImageAssets(renderData.layers).map((id) => mediaAssetManager.ensureImageBitmap(id));
         if (imageEnsures.length > 0) {
           lastAdvanceTs = performance.now();
           await guard(Promise.all(imageEnsures), 'image-decode');
