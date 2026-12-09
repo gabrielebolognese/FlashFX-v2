@@ -4452,12 +4452,15 @@ export class WebGPURenderer {
     if (depth < MAX_PRECOMP_DEPTH) {
       for (const layer of frame.layers) {
         if (layer.layerType === 'precomp' && layer.precomp?.renderFrame) {
+          // B101: shatter pieces share their precomp's render (keyed by `pieceOf`): render it once.
+          const key = layer.pieceOf ?? layer.id;
+          if (precompViews.has(key)) continue;
           const pc = layer.precomp;
-          const view = this.ensurePrecompTexture(gpu, layer.id, pc.width, pc.height);
+          const view = this.ensurePrecompTexture(gpu, key, pc.width, pc.height);
           this.renderFrameUnsafe(pc.renderFrame!, target, {
             depth: depth + 1, targetView: view, targetW: pc.width, targetH: pc.height, clearAlpha: 0,
           });
-          precompViews.set(layer.id, view);
+          precompViews.set(key, view);
         }
       }
       // B57: the nested renders above re-uploaded the SHARED background buffer with their own bg, and
@@ -4611,7 +4614,8 @@ export class WebGPURenderer {
       if (layer.layerType === 'text') {
         // Skip the layer being edited on-canvas - the textarea overlay renders its text.
         // Glyph stamps (animators / mixed styles) carry `<layerId>#g<i>` ids: hide those too.
-        if (this.editingTextLayerId && (layer.id === this.editingTextLayerId || layer.id.startsWith(`${this.editingTextLayerId}#g`))) continue;
+        // B101: so are a shattered text's pieces (`<layerId>#s<i>`, `<layerId>#g<i>#s<j>`).
+        if (this.editingTextLayerId && (layer.id === this.editingTextLayerId || layer.id.startsWith(`${this.editingTextLayerId}#g`) || layer.id.startsWith(`${this.editingTextLayerId}#s`))) continue;
         textLayers.push({ index: i, layer });
       } else if (layer.layerType === 'video') {
         videoLayers.push({ index: i, layer });
@@ -4707,11 +4711,12 @@ export class WebGPURenderer {
     // precompose/split leak - each orphan is a full-res ~8-33 MB texture). Keep both the layer's key
     // and its frame-blend ':fbw' companion (see tryFlowWarp) so an active blend layer isn't dropped.
     const liveVideoIds = new Set<string>();
-    for (const v of videoLayers) { liveVideoIds.add(v.layer.id); liveVideoIds.add(`${v.layer.id}:fbw`); }
+    for (const v of videoLayers) { const k = v.layer.pieceOf ?? v.layer.id; liveVideoIds.add(k); liveVideoIds.add(`${k}:fbw`); }
     for (const k of sceneVideoKeys) liveVideoIds.add(k); // B100: video pictures on scene3d surfaces
     this.videoTex.retainOnly(liveVideoIds);
 
     const videoBindGroups: (GPUBindGroup | null)[] = [];
+    const flowWarps = new Map<string, GPUTextureView | null>();
     if (videoLayers.length > 0) {
       const videoBufData = new ArrayBuffer(IMAGE_UNIFORM_ALIGN * videoLayers.length);
       for (let i = 0; i < videoLayers.length; i++) {
@@ -4723,9 +4728,11 @@ export class WebGPURenderer {
         }
 
         const sourceFrame = video.sourceFrame;
-        this.syncVideoTexture(vidLayer.id, video.assetId, sourceFrame, video.playbackRate);
+        // B101: shatter pieces share their source draw's decoded frame (one texture, one upload).
+        const videoKey = vidLayer.pieceOf ?? vidLayer.id;
+        this.syncVideoTexture(videoKey, video.assetId, sourceFrame, video.playbackRate);
 
-        const gpuTexture = this.videoTex.getTexture(vidLayer.id);
+        const gpuTexture = this.videoTex.getTexture(videoKey);
         if (!gpuTexture) {
           videoBindGroups.push(null);
           continue;
@@ -4775,7 +4782,9 @@ export class WebGPURenderer {
         // being invalid in this browser) returns null → we fall back to the crisp source frame.
         let vidTexView = gpuTexture.createView();
         if (video.interp === 'flow' && video.sourceFrameB != null && video.blendMix) {
-          const warped = this.tryFlowWarp(device, gpu, gpu.format, vidLayer.id, video);
+          // B101: shatter pieces of one clip warp once per frame (same key, same frame pair).
+          let warped = flowWarps.get(videoKey);
+          if (warped === undefined) { warped = this.tryFlowWarp(device, gpu, gpu.format, videoKey, video); flowWarps.set(videoKey, warped); }
           if (warped) vidTexView = warped;
         }
 
@@ -4879,7 +4888,7 @@ export class WebGPURenderer {
           // new GPUTexture every frame into the unbounded map -> VRAM growth -> device loss.
           textureKey = `__lottie_${imgLayer.id}`;
         } else if (imgLayer.layerType === 'precomp') {
-          const view = precompViews.get(imgLayer.id);
+          const view = precompViews.get(imgLayer.pieceOf ?? imgLayer.id);
           if (!view || !imgLayer.precomp) {
             imageBindGroups.push(null);
             continue;
@@ -5204,8 +5213,9 @@ export class WebGPURenderer {
           if (blendKey) {
             // A pen path / glyph stamps are flattened first (a blend group, see the multipass loop); every
             // other class is one quad that cannot overlap itself, so it blends directly.
+            // B101: a shattered layer's pieces can overlap once they fly: flattened as one group too.
             const glyph = cls === 'text' ? rl3d.id.indexOf('#g') : -1;
-            const groupId = cls === 'path' ? rl3d.id : glyph > 0 ? rl3d.id.slice(0, glyph) : null;
+            const groupId = cls === 'path' ? rl3d.id : glyph > 0 ? rl3d.id.slice(0, glyph) : rl3d.pieceOf ?? null;
             if (groupId) {
               d.blendKey = blendKey;
               d.blendGroup = groupId;

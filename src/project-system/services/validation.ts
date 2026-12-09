@@ -53,11 +53,12 @@ import { normalizeTextStyleKeys } from '../../core/textStyleKeys';
 import { isMaskMode } from '../../core/maskCoverage';
 import { normalizeBlockParams } from '../../core/pixelBlocks';
 import { sanitizeRefineEdge } from '../../core/refineEdge';
+import { sanitizeShatter } from '../../core/destruction/shatter';
 import { resolveAdjustmentFilters } from '../../core/effects/adjustmentComposite';
 import { sanitizeShapeGlass } from '../../core/effects/glass';
 import { sanitizeFlowBake } from '../../core/flow/flowBake';
 import type { LayerConstraints } from '../../core/reframe';
-import type { CornerPin } from '../../core/types';
+import type { CornerPin, LayerShatter } from '../../core/types';
 
 function isObject(v: unknown): v is Record<string, unknown> {
   return v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -503,6 +504,12 @@ function refineEdgeField(raw: unknown): { refineEdge?: RefineEdge } {
   return r ? { refineEdge: r } : {};
 }
 
+/** B101: the shatter / card-dance modifier when present (sanitized), else nothing. */
+function shatterField(raw: unknown): { shatter?: LayerShatter } {
+  const sh = sanitizeShatter(raw);
+  return sh ? { shatter: sh } : {};
+}
+
 // B53 corner pin: rebuild the four pins as valid vec2 properties (missing corners default to 0, 0).
 function ensureCornerPin(r: Record<string, unknown>): CornerPin {
   return {
@@ -644,6 +651,7 @@ function validateLayer(raw: unknown): Layer | null {
         ...(r.reflowHidden === true ? { reflowHidden: true } : {}),
         ...(caret ? { caret } : {}),
         ...(typing ? { typing } : {}),
+        ...shatterField(r.shatter),
       } as TextLayer;
     }
     case 'group': {
@@ -661,6 +669,7 @@ function validateLayer(raw: unknown): Layer | null {
         type: 'video',
         ...(typeof r.lockAspect === 'boolean' ? { lockAspect: r.lockAspect } : {}),
         ...refineEdgeField(r.refineEdge),
+        ...shatterField(r.shatter),
         // B91: the footage's basic filters (its effect stack rides in baseFields.effects).
         ...(isObject(r.filters) ? { filters: resolveAdjustmentFilters(r.filters) } : {}),
         video: {
@@ -699,6 +708,7 @@ function validateLayer(raw: unknown): Layer | null {
         type: 'image',
         ...(typeof r.lockAspect === 'boolean' ? { lockAspect: r.lockAspect } : {}),
         ...refineEdgeField(r.refineEdge),
+        ...shatterField(r.shatter),
         image: {
           assetId: img.assetId as string,
           sourceWidth: typeof img.sourceWidth === 'number' ? img.sourceWidth : 800,
@@ -753,6 +763,7 @@ function validateLayer(raw: unknown): Layer | null {
         ...baseFields,
         type: 'precomp',
         compositionId: r.compositionId,
+        ...shatterField(r.shatter),
         timeRemap: tr
           ? {
               startFrame: typeof tr.startFrame === 'number' ? tr.startFrame : 0,

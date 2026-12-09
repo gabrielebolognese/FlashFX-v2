@@ -1024,3 +1024,97 @@ person stays glued to the wall. For a clip, pick the frame with the most typical
   left sit at about his depth, the gravel is a smooth near (bottom) to far gradient, the sky and the far tree line are
   0. A 90 x 160 plane was built from it. Expect the edge ghost of `fill` around him under a big move, and remember
   the camera drifts slightly over the clip (B99 notes), so one depth frame fits the shots near it best.
+
+## Shatter / card dance: break a layer into flying pieces (B101)
+
+**What.** A modifier on an image, video, precomp or text layer (`layer.shatter`, `LayerShatter` in
+`src/core/types.ts`) that breaks it on a frame:
+- **Shatter**: the layer box is cut into exact Voronoi cells of seeded sites (`pieces` 2..64, default 24; `seed`).
+  From `startFrame` the shards fly away from the **impact point** (`impactX` / `impactY` in the layer box, 0..1)
+  with a per-shard speed of 0.6..1.4 x `force` (comp px per second), a spin of up to `spin` degrees per second either
+  way, `gravity` pulling them down the comp (px per second squared), and fade out by `fadeFrames` after the impact
+  (full opacity for the first half; 0 = never fade). An optional **blast radius** (`radius`, layer px) leaves the
+  shards farther from the impact in the pane, and shards near the edge of the blast fly slower (a bullet hole in a
+  window instead of an explosion).
+- **Cards**: a `cols` x `rows` grid (at most 64 tiles) whose tiles fly apart (`direction: "out"`) or fly in and
+  assemble the layer (`"in"`: the layer is hidden until its tiles arrive), each over `tileFrames`, their start times
+  spread over `stagger` frames by an `order` map (left to right, top to bottom, diagonal, from the centre, random),
+  travelling `distance` comp px with a quarter turn and a scale-down.
+
+Every piece is a stamp of the layer clipped to its outline, so it shows exactly the pixels it covered: the impact
+frame and earlier draw the untouched layer, at rest the pieces sit edge to edge as the layer (hard edges, an exact
+pixel partition), a moving piece gets a 1 px anti-aliased edge. A clip keeps playing inside its shards (all pieces
+share ONE decoded frame), a precomp renders once for all its pieces, and the layer's effects, filters, blur, glow,
+shadow, blend mode (the pieces flatten as one group), motion blur (each shard streaks along its own flight) and
+track matte apply per piece; its own masks ride along with each piece. Frame-pure: the layout and every flight are
+seeded functions of (params, piece, frame), so scrubbing is byte-identical. What the break reveals is whatever is
+BELOW the layer (the next shot, a background, a 3D scene).
+
+**Where.** Select an image / video / precomp / text layer > Inspector > **Animate** tab > **Shatter**: "Shatter at
+the playhead", Shatter / Cards, On, Impact (or Start) frame with a set-to-playhead button, Pieces, Seed (dice for a
+new layout), Impact X / Y, Force, Spin, Gravity, Radius, Fade; Cards: Columns, Rows, Distance, Tile time, Stagger,
+order and Fly apart / Fly in; the trash removes it. Every field is a drag input (one undo step per drag).
+
+**Agent.**
+- `agent.shatterLayer { layerId, options }` -> `{ shatter, pieces, box: { width, height }, impact: { u, v, comp:
+  [x, y] }, restFrame, warnings? }`, one undo step. options: `startFrame` (required the first time), `mode`
+  shatter | cards, `impact: [u, v]` (layer box) OR `impactComp: [x, y]` (comp px on startFrame, converted through
+  the layer's placement: aim it at a tracked muzzle or a bullet hit from `agent.trackPoint`), `pieces`, `seed`,
+  `force`, `spin`, `gravity`, `radius`, `fadeFrames`, `cols`, `rows`, `order`, `direction`, `distance`,
+  `tileFrames`, `stagger`, `enabled`. Calling it again merges into the current shatter; `options: null` removes it.
+  Unknown options, other layer types, 3D-switched and corner-pinned layers are rejected with a hint.
+- `editor.setLayerShatter { layerId, shatter | null }`: the raw store action (sanitized: defaults fill missing
+  fields, numbers clamped).
+- Feature `effects.shatter` (browser-gated). Recipe `shatter-impact` (shards or cards on the hit frame).
+- `startFrame` is a comp frame that moves with the clip like a keyframe (`shiftLayerKeyframes`).
+
+**Tips.** For a glass break keep `force` 600 to 1200 and `gravity` 1500 to 2500 with a short fade (15 to 30
+frames); a small `radius` with a strong `force` reads as a projectile hit. Turn on the layer's motion blur. Shards
+at rest are exactly the layer, so a cut to the shattered layer is invisible until the impact frame. Pair with
+`impact-shake` on the camera / a parent and `shockwave-hit` or a light flash on the same frame.
+
+**Limits.**
+- At most 64 pieces per layer: every piece draws the whole layer quad (its mask clips it), so the fill cost grows
+  with pieces x layer area; at most 256 stamps per layer (per-glyph text: each glyph stamp is cut by every piece it
+  touches).
+- 2D only: a 3D-switched or corner-pinned layer draws unshattered (nest it in a precomp and shatter the precomp);
+  shards are flat (no thickness, no 3D tumble). A layer used AS a track matte is not shattered. Refine Edge is not
+  applied to the pieces. Per-glyph text animators keep animating inside fixed pieces. Cloner copies of a shattered
+  source layer are not shattered.
+- Cards' random order is a fixed hash of the grid cell (the seed does not change it).
+
+**Proof.**
+- Pure core: `src/core/destruction/shatter.ts` (pieces, the comp-space rigid motion, piece masks, the expansion)
+  over `fracture.ts` (now with a margin for outer cells, a seed and a blast falloff for `shardExplode`) and
+  `cardDance.ts`; the resolve post-pass in `src/core/interpolation.ts`; polygon packing in `maskCoverage.ts`.
+  `npm run verify:destruction` (19 checks, 13 new): sanitize; `layerToComp` == the vertex shader placement (and its
+  inverse); the piece masks at rest tile the layer EXACTLY on the CPU twin of the mask shader (every pixel centre of
+  a rotated, scaled, anchored layer covered by exactly one piece, the stamps bit-identical to the layer's
+  transform); a flown, spun (and, for cards, scaled) piece's mask outline == the stamp's own placement of the piece
+  outline (worst 1e-6 px); rest before / at the impact + frame purity; outward flight, quadratic gravity, the fade
+  hold; the blast radius; cards order / in / out; the layer's own masks ride along, the piece mask last + intersect
+  + whole polyline inside the 8-slot budget; per-draw culling, the stamp cap, entry-major ids; resolveFrame in
+  place (stack order kept), video / text pieces; persistence (validateComposition) and clip moves.
+- `npm run gpu:shatter` (local: Chrome + GPU; part B also ffmpeg): 30 checks.
+  - part A, the real offscreen renderer (frames from the real resolveFrame, read back exactly): every module
+    compiles; the impact frame is byte-identical to the layer without the modifier; ASSEMBLED pieces (past the
+    impact, zero force) == the layer: an opaque rotated / scaled / anchored image (32 pieces over 39167 px: 3 seam-tie
+    pixels, i.e. pixel centres exactly on a shared edge), a half-transparent image with a hole (3; no double
+    compositing at the seams), an Add-blended image over a backdrop (3 over 2/255; the flattened group rounds 176 px
+    by 1-2 levels), a video (3, ONE texture for all 32 pieces), a precomp (1, rendered ONCE), an italic text with a
+    per-glyph animator (0, 137 stamps: the overhang is covered); EXPLODED frames == the CPU prediction (inverse
+    stamp placement -> bilinear source sample x the mask twin, composited in order): flown / spun / faded shards max
+    1.05/255 (99.9th pct 0.63), a blast radius 0.65 (one hard resting edge pixel at 27.7), the layer's own ellipse
+    mask riding along 1.07, card tiles scaled + spun 1.02; gaps (12k to 30k px) are exactly the background; 24 video
+    pieces -> one texture, 30 precomp pieces -> one nested render; an exploded frame is byte-identical after
+    scrubbing elsewhere; motion blur streaks all 30 flying shards and leaves the resting layer sharp; frames WITHOUT a
+    shattered layer (image + parametric and path masks, alpha + Add, video, precomp, glyph text + Screen) are
+    byte-identical to the pinned pre-batch renderer + mask packer (`1f21da3`); the Shatter section (add at the
+    playhead in one undo step, Cards, remove, undo) and agent.shatterLayer (errors, impactComp == the analytic box
+    point, clamping warning, null removes).
+  - part B, the real app through the MCP: shatterLayer on an imported picture (impactComp in the box), render_frame
+    at the impact frame byte-identical to before, frame 32 broken; one undo step restores it; export_project ->
+    import_project renders byte-identical; export_mp4 == render_frame (1.23/255); a shattered video clip: pieces at
+    rest == the clip (0.000/255), flying pieces in the export == render_frame (0.97/255).
+- No founder-clip run: shatter has no footage-dependent step (the pieces are pure geometry over whatever the layer
+  draws); the synthetic clip covers the video path.

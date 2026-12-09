@@ -265,7 +265,13 @@ export function shiftLayerKeyframes<T>(layer: T, delta: number): T {
     }
     return out;
   };
-  return walk(layer) as T;
+  const shifted = walk(layer) as T;
+  // B101: the shatter impact / card start is an absolute comp frame: it moves with the clip like a key.
+  const sh = (shifted as { shatter?: { startFrame?: unknown } }).shatter;
+  if (sh && typeof sh.startFrame === 'number') {
+    (shifted as { shatter?: unknown }).shatter = { ...sh, startFrame: sh.startFrame + delta };
+  }
+  return shifted;
 }
 
 /** What agent.setClipTiming accepts. Frames are comp frames; source times are seconds of the source file. */

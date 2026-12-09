@@ -547,6 +547,9 @@ export interface ResolvedMask {
   expansion?: number;
   // B54: the evaluated pixel-block pattern (present only on a blocks mask).
   blocks?: ResolvedMaskBlocks;
+  // B101: a straight-edged outline (every handle zero, e.g. a shatter piece): packed as a polyline (3 floats
+  // per vertex, exact for straight edges) instead of beziers. Absent = the usual freeform packing.
+  polygon?: boolean;
 }
 
 // A keyframeable 2.5D projected shadow. The shadow is rendered as a separate
@@ -823,6 +826,55 @@ export interface TextDecode {
  * head), resolved per frame in core/textCaret.ts (frame-pure: blink is a function of the frame only).
  * Single-line text (the same limit as the per-glyph stamps). Sizes are comp px at scale 1.
  */
+/**
+ * Shatter (B101): the layer breaks into pieces that fly apart (or tiles that fly in / out). Resolve expands
+ * the layer into one stamp of its own content per piece, each clipped to the piece's polygon by an extra
+ * mask that moves with it (core/destruction/shatter.ts), so a piece shows exactly the pixels it covered in
+ * the layer, at any frame, through the normal per-layer pipelines. Frame-pure: every piece is a pure
+ * function of (params, piece index, frame), seeded with mulberry32. Absent / disabled = the plain layer.
+ */
+export type ShatterMode = 'shatter' | 'cards';
+export type ShatterCardOrder = 'leftToRight' | 'topToBottom' | 'diagonal' | 'radial' | 'random';
+
+export interface LayerShatter {
+  enabled: boolean;
+  /** 'shatter' = Voronoi shards blown out from an impact point; 'cards' = a grid of tiles flying in / out. */
+  mode: ShatterMode;
+  /** Comp frame of the impact (shatter) or of the first tile (cards). Moves with the clip like a keyframe. */
+  startFrame: number;
+  /** Shatter: Voronoi shard count (2 .. 64). */
+  pieces: number;
+  /** Integer seed of the shard layout + per-shard speed / spin. */
+  seed: number;
+  /** Impact point in the layer box, 0..1 (0.5, 0.5 = the centre). Shards fly away from it. */
+  impactX: number;
+  impactY: number;
+  /** Shatter: outward launch speed in comp px per second (each shard 0.6 .. 1.4 x). */
+  force: number;
+  /** Shatter: maximum spin in degrees per second (each shard -1 .. 1 x). */
+  spin: number;
+  /** Shatter: downward acceleration in comp px per second squared. */
+  gravity: number;
+  /** Shatter: blast radius in layer px; shards whose centre lies farther stay in place (0 = all break). */
+  radius: number;
+  /** Shatter: frames after the impact by which the flying shards have faded out (full opacity for the first
+   *  half); 0 = no fade. */
+  fadeFrames: number;
+  /** Cards: grid columns / rows (cols x rows <= 64). */
+  cols: number;
+  rows: number;
+  /** Cards: which tiles move first. */
+  order: ShatterCardOrder;
+  /** Cards: 'out' = the layer flies apart into tiles; 'in' = the tiles fly in and assemble it. */
+  direction: 'in' | 'out';
+  /** Cards: how far a tile travels, comp px. */
+  distance: number;
+  /** Cards: frames one tile takes. */
+  tileFrames: number;
+  /** Cards: frames the tile start times spread across (first tile to last). */
+  stagger: number;
+}
+
 export interface TextCaret {
   enabled: boolean;
   /** 'bar' = thin I-beam line, 'block' = a filled character cell, 'underline' = a low bar under the next cell. */
@@ -923,6 +975,8 @@ export interface TextLayer {
   caret?: TextCaret;
   /** B82 per-character typing schedule + arrival colour (core/textTyping.ts). Absent/disabled → unchanged path. */
   typing?: TextTyping;
+  /** B101: shatter / card-dance modifier (core/destruction/shatter.ts). Absent / disabled = the plain layer. */
+  shatter?: LayerShatter;
   /** M21 - linked color styles for text fill/stroke. */
   fillStyleId?: string;
   strokeStyleId?: string;
@@ -975,6 +1029,8 @@ export interface VideoLayer {
   trackMatte?: TrackMatteMode;
   /** Refine Edge (B10e): colour-aware refinement of the masks' matte edge. */
   refineEdge?: RefineEdge;
+  /** B101: shatter / card-dance modifier (core/destruction/shatter.ts). Absent / disabled = the plain layer. */
+  shatter?: LayerShatter;
   /** B91: the effect stack directly on the footage (grade, sharpen, key, warp; core/effects/effectRegistry).
    *  Absent / empty = the untouched video path. */
   effects?: LayerEffect[];
@@ -1120,6 +1176,8 @@ export interface ImageLayer {
   trackMatte?: TrackMatteMode;
   /** Refine Edge (B10e): colour-aware refinement of the masks' matte edge. */
   refineEdge?: RefineEdge;
+  /** B101: shatter / card-dance modifier (core/destruction/shatter.ts). Absent / disabled = the plain layer. */
+  shatter?: LayerShatter;
   image: {
     assetId: string;
     sourceWidth: number;
@@ -1560,6 +1618,8 @@ export interface PrecompLayer {
   masks?: Mask[];
   /** Track matte (B10b): this layer is matted by the layer directly above (its alpha/luma). */
   trackMatte?: TrackMatteMode;
+  /** B101: shatter / card-dance modifier (core/destruction/shatter.ts). Absent / disabled = the plain layer. */
+  shatter?: LayerShatter;
   /** Registry key of the referenced sub-composition. */
   compositionId: string;
   timeRemap?: PrecompTimeRemap;
@@ -2416,6 +2476,10 @@ export interface ResolvedLayer {
   // True when this layer is consumed AS a matte source (drawn into the matte, not composited on its
   // own). Resolve marks it not visible so the standalone draw is skipped until the composite lands.
   consumedAsMatte?: boolean;
+  // B101: present on a shatter piece - the id of the resolved draw it is a piece of. The renderer shares that
+  // draw's decoded video frame / precomp render (keyed by this id) and flattens a blended layer's pieces as one
+  // group. Absent on every other layer.
+  pieceOf?: string;
   layerType: 'shape' | 'text' | 'video' | 'image' | 'audio' | 'particle' | 'fieldSampled' | 'generativePattern' | 'lottieIcon' | 'cloner' | 'precomp' | 'beam' | 'adjustment' | 'scene3d';
 }
 

@@ -235,7 +235,8 @@
     "gpu:matte": "node scripts/gpu-matte.mjs",
     "gpu:flow-bake": "node scripts/gpu-flow-bake.mjs",
     "gpu:tracker": "node scripts/gpu-tracker.mjs",
-    "gpu:depth-plane": "node scripts/gpu-depth-plane.mjs"
+    "gpu:depth-plane": "node scripts/gpu-depth-plane.mjs",
+    "gpu:shatter": "node scripts/gpu-shatter.mjs"
   },
   "dependencies": {
     "@dimforge/rapier2d-compat": "^0.19.3",

@@ -5,6 +5,7 @@ import { useTimelineStore } from '../../store/timeline';
 import { getPresetsByCategory, PRESET_CATEGORIES } from '../../core/animationPresets';
 import type { MotionPrinciple } from '../../store/editor';
 import { ImpactShakeSection } from './ImpactShakeSection';
+import { ShatterSection } from './ShatterSection';
 
 const PRINCIPLES: { id: MotionPrinciple; label: string; desc: string }[] = [
   { id: 'anticipation', label: 'Anticipation', desc: 'A windup opposite the first move' },
@@ -137,6 +138,9 @@ export function AnimatePanel({ layerId }: { layerId: string }) {
 
       {/* Impact Shake (B92): decaying recoil shake baked to keys from the playhead */}
       <ImpactShakeSection layerIds={targetIds} />
+
+      {/* Shatter / card dance (B101): image, video, precomp and text layers (renders nothing for others) */}
+      <ShatterSection layerId={layerId} />
 
       {/* Secondary motion: bake this layer to trail another layer's motion with a spring lag */}
       <div className="border-b border-[#13182370] px-3 py-3">

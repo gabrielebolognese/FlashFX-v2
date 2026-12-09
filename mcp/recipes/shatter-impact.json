@@ -1,0 +1,45 @@
+{
+  "id": "shatter-impact",
+  "name": "Shatter on impact (glass break / card dance)",
+  "category": "transition",
+  "description": "The layer breaks on the hit frame: Voronoi shards blown out from the impact point (each keeps the pixels it covered, a clip keeps playing inside them), spinning, falling under gravity and fading; or (mode cards) a grid of tiles that fly apart on a stagger. Up to the hit frame the layer is untouched. Works on image, video, precomp and text layers (nest anything else in a precomp first). Put what should be revealed BELOW the layer (the next shot, a background): it shows through the cracks. Pair with impact-shake on the camera / parent and shockwave-hit or light-flash on the same frame; turn on motion blur on the layer for streaking shards.",
+  "source": [
+    "Impact track brief (Dec 2026): an impact that breaks the image (B101 fracture / shatter render)",
+    "r05 f31-98: words shatter into shards around the brain (ref gap #19, the B23-render ask)"
+  ],
+  "taste": [
+    "TASTE.md 3 Timing (fast in, slow out)", "TASTE.md 10 Transitions"
+  ],
+  "params": {
+    "layerId": { "type": "layerId", "description": "The layer that breaks (image, video, precomp or text)." },
+    "mode": { "type": "enum", "enum": ["shatter", "cards"], "default": "shatter", "description": "shatter = Voronoi shards from the impact point; cards = a grid of tiles flying apart." },
+    "cx": { "type": "number", "default": 0.5, "description": "Impact point X as a fraction of the LAYER box (0 = left edge, 1 = right edge)." },
+    "cy": { "type": "number", "default": 0.5, "description": "Impact point Y as a fraction of the layer box." },
+    "pieces": { "type": "integer", "default": 24, "min": 2, "max": 64, "description": "Shard count (shatter)." },
+    "force": { "type": "number", "default": 900, "min": 0, "description": "Outward speed in comp px per second (shatter)." },
+    "spin": { "type": "number", "default": 360, "min": 0, "description": "Maximum spin in degrees per second (shatter)." },
+    "gravity": { "type": "number", "default": 1800, "description": "Fall in comp px per second squared (shatter; 0 = drift straight out)." },
+    "radius": { "type": "number", "default": 0, "min": 0, "description": "Blast radius in layer px: shards farther away stay in the pane (0 = everything breaks)." },
+    "fade": { "type": "integer", "default": 24, "min": 0, "description": "Frames at 30 fps until the flying shards have faded (0 = they never fade)." },
+    "grid": { "type": "integer", "default": 6, "min": 1, "max": 8, "description": "Cards: tiles per side (grid x grid)." },
+    "seed": { "type": "integer", "default": 1, "description": "Layout + per-shard speed / spin seed." }
+  },
+  "length30": "max(1, fade)",
+  "checkFrames30": ["2", "max(1, fade) * 0.5"],
+  "clip": false,
+  "lets": {},
+  "steps": [
+    {
+      "id": "sh",
+      "action": "agent.shatterLayer",
+      "args": { "layerId": "{{layerId}}", "options": {
+        "startFrame": "{{start}}", "mode": "{{mode}}", "impact": ["{{cx}}", "{{cy}}"], "pieces": "{{pieces}}",
+        "force": "{{force}}", "spin": "{{spin}}", "gravity": "{{gravity}}", "radius": "{{radius}}",
+        "fadeFrames": "{{fade > 0 ? f(fade) : 0}}", "seed": "{{seed}}",
+        "cols": "{{grid}}", "rows": "{{grid}}", "direction": "out", "distance": "{{max(W, H) * 0.6}}",
+        "tileFrames": "{{f(max(4, fade))}}", "stagger": "{{f(10)}}" } }
+    }
+  ],
+  "returns": { "layerId": "{{layerId}}", "pieces": "{{@sh.result.pieces}}", "impact": "{{@sh.result.impact}}" },
+  "example": { "params": { "layerId": "clip_1", "cx": 0.77, "cy": 0.37 }, "startFrame": 174 }
+}

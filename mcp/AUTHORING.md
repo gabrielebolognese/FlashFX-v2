@@ -503,6 +503,17 @@ Never leave real motion on linear (the default for `addKeyframe`), except progre
   `edgeThreshold` (0.05), `resolution` (160 vertices on the long side), `fit` "source" | "frame", `hideSource`, `frame`.
   Tweak later with `editor.updateScene3DNode { mesh: { depthScale, edge, edgeThreshold } }`. Recipe `depth-parallax`.
   Details: `docs/IMPACT-TOOLKIT.md`.
+- **Shatter / card dance (B101).** `agent.shatterLayer { layerId, options: { startFrame, ... } | null }` breaks an
+  image, video, precomp or text layer at `startFrame` into Voronoi shards (`pieces` 2..64, default 24) that fly away
+  from the impact point (`impact: [u, v]` in the layer box, or `impactComp: [x, y]` comp px on startFrame, e.g. a
+  tracked muzzle or bullet hit) with `force` (px/s, 900), `spin` (max deg/s, 360), `gravity` (px/s^2, 1800, comp
+  down), an optional `radius` (layer px: shards farther away stay in the pane) and `fadeFrames` (45, 0 = never);
+  or `mode: "cards"`: a `cols` x `rows` grid (<= 64 tiles) flying apart (`direction: "out"`) or in ("in") on an
+  `order` map (leftToRight, topToBottom, diagonal, radial, random) with `distance`, `tileFrames`, `stagger`. Up to
+  and including startFrame the layer is untouched; each piece shows exactly the pixels it covered (a clip keeps
+  playing inside its shards). Put what the break reveals BELOW the layer. Calling it again merges options; `null`
+  removes it; one undo step. Turn on the layer's motion blur for streaking shards. Not on 3D-switched or
+  corner-pinned layers (nest them in a precomp). Recipe `shatter-impact`. Details: `docs/IMPACT-TOOLKIT.md`.
 - **Effects on text and shapes (B57).** `agent.applyLayerEffects { layerId, effects: [{ effect, params? }], mode? }`
   puts an effect stack on any visual layer. A text / shape layer is first nested in a precomp
   (it stays editable inside: `editor.enterPrecomp { compositionId }`), and the stack runs on the precomp

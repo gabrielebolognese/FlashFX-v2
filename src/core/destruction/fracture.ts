@@ -2,7 +2,7 @@
 // Voronoi shards from seeded sites (each shard is the exact Voronoi cell polygon, computed by clipping
 // the rect with the perpendicular bisector half-planes - Sutherland-Hodgman), and gives each shard a
 // frame-pure explosion trajectory (fly outward from the fracture centre + spin + gravity + fade).
-// Deterministic + unit-tested (verify:destruction). The rendered pieces are the B23-render consumer.
+// Deterministic + unit-tested (verify:destruction). Rendered by B101 (core/destruction/shatter.ts).
 
 export type Pt = [number, number];
 
@@ -15,7 +15,8 @@ export interface Shard {
   centroid: Pt;
 }
 
-function mulberry32(seed: number): () => number {
+/** The house seeded PRNG (frame-pure randomness: never Math.random). */
+export function mulberry32(seed: number): () => number {
   let a = seed >>> 0;
   return () => {
     a |= 0; a = (a + 0x6D2B79F5) | 0;
@@ -75,11 +76,18 @@ export function polygonCentroid(poly: Pt[]): Pt {
   return [cx / (3 * a), cy / (3 * a)];
 }
 
+export interface FractureOptions {
+  /** Grow the clip rect by this much on every side (sites stay inside the `width` x `height` rect, so the
+   *  interior cells are unchanged and the outer cells reach past the edge). Default 0. */
+  margin?: number;
+}
+
 /** Fracture a `width` x `height` rect (centred at 0) into `count` Voronoi shards, seeded + deterministic. */
-export function fractureVoronoi(width: number, height: number, count: number, seed: number): Shard[] {
+export function fractureVoronoi(width: number, height: number, count: number, seed: number, opts?: FractureOptions): Shard[] {
   const n = Math.max(1, Math.floor(count));
   const rng = mulberry32(seed >>> 0);
-  const hw = width / 2, hh = height / 2;
+  const margin = Math.max(0, opts?.margin ?? 0);
+  const hw = width / 2 + margin, hh = height / 2 + margin;
   const sites: Pt[] = [];
   for (let i = 0; i < n; i++) sites.push([(rng() - 0.5) * width, (rng() - 0.5) * height]);
   const rect: Pt[] = [[-hw, -hh], [hw, -hh], [hw, hh], [-hw, hh]];
@@ -114,6 +122,12 @@ export interface ExplodeParams {
   /** Max spin (deg/s), scaled per shard by its seed. */
   spin: number;
   fps: number;
+  /** B101: mixed into the per-shard jitter seed (absent = the index alone, the B23 behaviour). */
+  seed?: number;
+  /** B101: 0..1 strength multiplier from the blast radius falloff; 0 = the shard stays at rest. */
+  strengthScale?: number;
+  /** B101: share of `duration` the shard holds full opacity before fading (default 0 = fade from the start). */
+  fadeHold?: number;
 }
 
 export interface ShardTransform { dx: number; dy: number; rotation: number; opacity: number }
@@ -125,17 +139,28 @@ export interface ShardTransform { dx: number; dy: number; rotation: number; opac
  */
 export function shardExplode(shard: Shard, index: number, origin: Pt, frame: number, p: ExplodeParams): ShardTransform {
   if (frame <= p.startFrame) return { dx: 0, dy: 0, rotation: 0, opacity: 1 };
-  const rng = mulberry32((index * 2654435761) >>> 0);
+  const k = p.strengthScale === undefined ? 1 : Math.max(0, Math.min(1, p.strengthScale));
+  if (k <= 0) return { dx: 0, dy: 0, rotation: 0, opacity: 1 };
+  const rng = mulberry32(p.seed === undefined ? (index * 2654435761) >>> 0 : (Math.imul(index + 1, 2654435761) ^ Math.imul(p.seed | 0, 0x85ebca6b)) >>> 0);
   const t = (frame - p.startFrame) / p.fps; // seconds since blast
   let dirX = shard.centroid[0] - origin[0];
   let dirY = shard.centroid[1] - origin[1];
-  const len = Math.hypot(dirX, dirY) || 1;
+  let len = Math.hypot(dirX, dirY);
+  const r0 = rng();
+  const r1 = rng();
+  if (len < 1e-9) {
+    // A shard centred on the impact point: a seeded direction (an extra draw keeps r0 / r1 unchanged).
+    const a = rng() * Math.PI * 2;
+    dirX = Math.cos(a); dirY = Math.sin(a); len = 1;
+  }
   dirX /= len; dirY /= len;
-  const speed = p.strength * (0.6 + 0.8 * rng());
-  const spin = p.spin * (rng() * 2 - 1);
+  const speed = p.strength * k * (0.6 + 0.8 * r0);
+  const spin = p.spin * k * (r1 * 2 - 1);
   const dx = dirX * speed * t;
   const dy = dirY * speed * t + 0.5 * p.gravity * t * t;
   const rotation = spin * t;
   const life = Math.min(1, (frame - p.startFrame) / Math.max(1, p.duration));
-  return { dx, dy, rotation, opacity: Math.max(0, 1 - life) };
+  const hold = Math.max(0, Math.min(0.99, p.fadeHold ?? 0));
+  const fade = hold > 0 ? Math.max(0, (life - hold) / (1 - hold)) : life;
+  return { dx, dy, rotation, opacity: Math.max(0, 1 - fade) };
 }

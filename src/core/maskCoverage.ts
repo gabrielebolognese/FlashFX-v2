@@ -334,14 +334,17 @@ export function packFreeformMask(m: ResolvedMask & { vertices: PathVertex[] }, d
     const f = m.feathers?.[k];
     return typeof f === 'number' && Number.isFinite(f) ? Math.max(0, f) : fallback;
   });
-  const packed = encodeFreeform(comp, feathers, dataFloats);
+  // B101: a straight-edged outline (a shatter piece) is exact as a polyline - 3 floats per vertex, not 7.
+  const packed = m.polygon === true && comp.length >= 3 && comp.length * FREEFORM_POLY_STRIDE <= dataFloats
+    ? encodePolyline(comp.map((v, k) => ({ p: v.position, f: feathers[k] })))
+    : encodeFreeform(comp, feathers, dataFloats);
   freeformCache.set(m, { dataFloats, packed });
   return packed;
 }
 
-/** Slots an outline needs to encode exactly (header + bezier data). */
-export function freeformSlotNeed(vertexCount: number): number {
-  return 1 + Math.ceil((vertexCount * FREEFORM_BEZIER_STRIDE) / MASK_SLOT_FLOATS);
+/** Slots an outline needs to encode exactly (header + bezier data; polyline data for a B101 polygon). */
+export function freeformSlotNeed(vertexCount: number, polygon = false): number {
+  return 1 + Math.ceil((vertexCount * (polygon ? FREEFORM_POLY_STRIDE : FREEFORM_BEZIER_STRIDE)) / MASK_SLOT_FLOATS);
 }
 
 /**
@@ -355,7 +358,7 @@ export function allocateFreeformSlots(masks: ResolvedMask[]): number[] {
   const alloc = new Array<number>(masks.length).fill(0);
   let remaining = MASK_SLOTS - masks.filter((m) => !isFreeformResolved(m)).reduce((n, m) => n + fixedSlots(m), 0);
   const order = masks
-    .map((m, i) => ({ i, need: isFreeformResolved(m) && m.vertices.length >= 3 ? freeformSlotNeed(m.vertices.length) : 0 }))
+    .map((m, i) => ({ i, need: isFreeformResolved(m) && m.vertices.length >= 3 ? freeformSlotNeed(m.vertices.length, m.polygon === true) : 0 }))
     .filter((e) => e.need > 0)
     .sort((a, b) => a.need - b.need || a.i - b.i);
   let left = order.length;

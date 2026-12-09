@@ -40,6 +40,8 @@ import { resolveTextCaretStamp } from './textCaret';
 import { textRunsFromSpans, runAt } from './textRuns';
 import { totalPathLength, pointAndAngleAt, glyphPathFraction, type TextPathNode } from './textPath';
 import { pairTrackMattes, type TrackMatteMode } from './trackMatte';
+import { expandShatter } from './destruction/shatter';
+import type { LayerShatter } from './types';
 import { compareRenderOrder } from './trackPlacement';
 import { resolveMaskVertices, resolveMaskFeathers } from './maskPath';
 import { resolveRefineEdge } from './refineEdge';
@@ -1491,6 +1493,29 @@ function worldMatrixFor(layerId: string, frame: number): Mat4 {
   return composeWorldMatrix(chain.map((l) => localModelMatrix(resolveTransformRaw(l.transform, frame))));
 }
 
+/** B101: the layer types a shatter modifier applies to (their draws are masked quads). */
+const SHATTER_TYPES: ReadonlySet<string> = new Set(['image', 'video', 'precomp', 'text']);
+
+/** B101: one shattered layer's draws at this frame (see the shatter post-pass in resolveFrame). */
+interface ShatterRecord {
+  layerId: string;
+  shatter: LayerShatter;
+  world: ResolvedTransform;
+  entries: ResolvedLayer[];
+  box: { w: number; h: number; margin: number };
+  blur: GlyphBlurContext | null;
+}
+
+/** B101: the box a shattered layer breaks up (layer px) + how far its outer pieces reach past it. */
+function shatterBox(main: ResolvedLayer | undefined, text: ResolvedText | undefined): { w: number; h: number; margin: number } | null {
+  const t = main?.text ?? text;
+  if (t) return { w: t.measuredWidth, h: t.measuredHeight, margin: t.fontSize * 0.75 + t.strokeWidth + 8 };
+  if (main?.image) return { w: main.image.sourceWidth, h: main.image.sourceHeight, margin: 0 };
+  if (main?.video) return { w: main.video.sourceWidth, h: main.video.sourceHeight, margin: 0 };
+  if (main?.precomp) return { w: main.precomp.width, h: main.precomp.height, margin: 0 };
+  return null;
+}
+
 export function resolveFrame(composition: Composition, frame: number, ctx?: ResolveContext): RenderFrame {
   const { settings, layers } = composition;
   const getStyle = ctx?.getStyle; // M21 - linked-style lookup, read through by shape/text fill+stroke
@@ -1570,6 +1595,9 @@ export function resolveFrame(composition: Composition, frame: number, ctx?: Reso
     }
   }
 
+  // B101: shattered layers' draws, recorded in the loop and swapped for piece stamps after the cloner pass.
+  const shatterJobs: ShatterRecord[] = [];
+
   for (let i = 0; i < sortedLayers.length; i++) {
     // B75: a text counter rewrites its span at this frame (same object when there is no counter).
     // B77: hold-keyed faces switch here too (same object when there are no keys).
@@ -1639,6 +1667,8 @@ export function resolveFrame(composition: Composition, frame: number, ctx?: Reso
 
     try {
       const worldTransform = worldTransformAt(layer, layers, motionPaths, frame);
+      const shatterAt = resolvedLayers.length; // B101: this layer's draws start here
+      let shatterText: ResolvedText | undefined; // B101: a text layer's box (glyph stamps carry no layer draw)
       const motionBlur = computeMotionBlur(layer, worldTransform, layers, motionPaths, frame, settings.shutterAngle, settings.shutterPhase);
       const fxAnim = (layer as { animProps?: LayerAnimProps }).animProps;
       const shadow = computeShadow((layer as { shadow?: LayerShadow }).shadow, worldTransform, fxAnim, frame);
@@ -1647,6 +1677,7 @@ export function resolveFrame(composition: Composition, frame: number, ctx?: Reso
 
       if (layer.type === 'text') {
         const resolvedText = resolveTextLayer(layer, frame, getStyle);
+        shatterText = resolvedText;
         const common = { visible: true as const, blendMode: layer.blendMode, motionBlur, shadow, glow, blur, layerType: 'text' as const };
         // Text-on-path (B9b): resolve the referenced MotionPath's nodes (layer-local) for placement.
         const tpBind = layer.textPath?.enabled ? layer.textPath : null;
@@ -2152,6 +2183,22 @@ export function resolveFrame(composition: Composition, frame: number, ctx?: Reso
           layerType: 'adjustment',
         });
       }
+      // B101: a shattered image / video / precomp / text layer (2D, not corner-pinned): remember its draws.
+      const shatter = (layer as { shatter?: LayerShatter }).shatter;
+      if (shatter?.enabled && resolvedLayers.length > shatterAt && SHATTER_TYPES.has(layer.type) && !layer.is3D && !(layer as { cornerPin?: unknown }).cornerPin) {
+        const entries = resolvedLayers.slice(shatterAt);
+        const box = shatterBox(entries.find((e) => e.id === layer.id), shatterText);
+        if (box) {
+          shatterJobs.push({
+            layerId: layer.id,
+            shatter,
+            world: worldTransform,
+            entries,
+            box,
+            blur: glyphMotionBlurContext(layer, layers, motionPaths, frame, settings.shutterAngle, settings.shutterPhase),
+          });
+        }
+      }
     } catch (e) {
       console.warn(`[FlashFX] Layer evaluation failed for "${layer.id}" (${layer.type}):`, e);
     }
@@ -2316,6 +2363,47 @@ export function resolveFrame(composition: Composition, frame: number, ctx?: Reso
     resolvedLayers.push(...rebuilt);
   }
 
+  // Track mattes (B10b): pair each matted source layer with the layer directly above (pure, from the layer
+  // list only). Applied to the resolved draws at the end; a layer consumed as a matte is never shattered.
+  const mattePairing = pairTrackMattes(sortedLayers.map((l) => ({ id: l.id, trackMatte: (l as { trackMatte?: TrackMatteMode }).trackMatte })));
+
+  // ── Shatter (B101) ──────────────────────────────────────────────────────────────────────────────────
+  // Replace each shattered layer's draws (the layer, its glyph stamps, a frame-mix overlay) with one stamp per
+  // piece, in place (core/destruction/shatter.ts): a copy of the draw moved rigidly and clipped by the piece's
+  // outline moved the same way. At rest (before the impact, tiles settled) the draws stay untouched. Runs
+  // after the cloner pass, so a layer a cloner hid stays hidden, and before adjustment coverage / mattes.
+  if (shatterJobs.length > 0) {
+    const owner = new Map<ResolvedLayer, ShatterRecord>();
+    for (const job of shatterJobs) for (const e of job.entries) owner.set(e, job);
+    const present = new Set(resolvedLayers);
+    const done = new Set<ShatterRecord>();
+    const rebuilt: ResolvedLayer[] = [];
+    for (const rl of resolvedLayers) {
+      const job = owner.get(rl);
+      if (!job) { rebuilt.push(rl); continue; }
+      if (done.has(job)) continue;
+      done.add(job);
+      const entries = job.entries.filter((e) => present.has(e));
+      // Physics / procedural bindings / anchoring update the layer's own draw: place the pieces by it.
+      const main = entries.find((e) => e.id === job.layerId);
+      const pieces = mattePairing.consumed.has(job.layerId) ? null : expandShatter({
+        shatter: job.shatter,
+        frame,
+        fps: settings.frameRate,
+        world: main ? main.transform : job.world,
+        boxW: job.box.w,
+        boxH: job.box.h,
+        margin: job.box.margin,
+        entries,
+        mainIds: new Set([job.layerId, `${job.layerId}:fb`]),
+        blur: job.blur,
+      });
+      rebuilt.push(...(pieces ?? entries));
+    }
+    resolvedLayers.length = 0;
+    resolvedLayers.push(...rebuilt);
+  }
+
   // Adjustment layers (B11b): compute per-adjustment coverage from the final render order (pure
   // resolver) so the renderer's apply-below composite can skip no-ops and the UI can show coverage.
   // resolvedLayers are already visible + in-range, so every entry is `active`.
@@ -2377,10 +2465,10 @@ export function resolveFrame(composition: Composition, frame: number, ctx?: Reso
   // record `matte` / `consumedAsMatte` on the resolved layers by source id. This is metadata ONLY -
   // rendering stays byte-identical until the renderer's matte composite pass (browser-gated) consumes
   // it; a no-op when no layer has a trackMatte, so all existing comps are unaffected.
-  const mattePairing = pairTrackMattes(sortedLayers.map((l) => ({ id: l.id, trackMatte: (l as { trackMatte?: TrackMatteMode }).trackMatte })));
   if (Object.keys(mattePairing.matted).length > 0) {
     for (const rl of resolvedLayers) {
-      const ref = mattePairing.matted[rl.id];
+      // B101: a shatter piece of a matted layer keeps its layer's matte.
+      const ref = mattePairing.matted[rl.id] ?? (rl.pieceOf ? mattePairing.matted[rl.pieceOf] : undefined);
       if (ref) rl.matte = ref;
       if (mattePairing.consumed.has(rl.id)) rl.consumedAsMatte = true;
     }

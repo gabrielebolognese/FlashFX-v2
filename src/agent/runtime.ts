@@ -38,7 +38,7 @@ import { planAgentMotionPath } from '../core/agentMotionPath';
 import { uid } from '../core/factory';
 import { ensureCompositionFonts, ensureFontFace } from '../engine/fonts';
 import { MAX_FONT_BYTES, hydrateCustomFonts, useCustomFontStore } from '../engine/customFonts';
-import type { FontWeight, Layer, LayerAnimProps, ParticleLayer, ResolvedText, TextLayer, Vec2, Vec4 } from '../core/types';
+import type { FontWeight, Layer, LayerAnimProps, LayerShatter, ParticleLayer, ResolvedText, TextLayer, Vec2, Vec4 } from '../core/types';
 import {
   AGENT_ACTIONS,
   AGENT_MANIFEST_SCHEMA_VERSION,
@@ -60,6 +60,7 @@ import {
 import { buildPixelBlockMask } from '../animation-templates/pixelBlockReveal';
 import { buildPixelSparkle } from '../animation-templates/pixelSparkle';
 import { isPixelBlockOrder } from '../core/pixelBlocks';
+import { SHATTER_DEFAULTS, SHATTER_MODES, SHATTER_CARD_ORDERS, sanitizeShatter, shatterPieces, compToLayer, layerToComp } from '../core/destruction/shatter';
 import { layerEffectsRoute, parseAgentEffects } from '../core/effects/layerEffects';
 import { LIQUID_DRIP_DEFAULTS } from '../core/effects/liquidDrip';
 import { SHOCKWAVE_DEFAULTS, shockwaveParamsPx } from '../core/effects/impactEffects';
@@ -2126,6 +2127,87 @@ const HELPERS: Record<AgentHelperMethod, (...args: unknown[]) => unknown> = {
       wrapped: route === 'wrap',
       compositionId: target.type === 'precomp' ? target.compositionId : undefined,
       effects: next.map((e) => ({ effect: getEffectDefByType(e.type)?.id, type: e.type, params: e.params })),
+    };
+  },
+
+  // ----- B101 shatter / card dance (core/destruction/shatter.ts): one modifier on the layer -----
+  shatterLayer: (layerId, options) => {
+    const layer = requireLayer(layerId);
+    if (layer.type !== 'image' && layer.type !== 'video' && layer.type !== 'precomp' && layer.type !== 'text') {
+      throw new Error(`layer "${String(layerId)}" is a ${layer.type}: shatter works on image, video, precomp and text layers (nest anything else in a precomp first: editor.precomposeSelection)`);
+    }
+    const ed = useEditorStore.getState();
+    const current = (layer as { shatter?: LayerShatter }).shatter;
+    if (options === null) {
+      if (!current) return null;
+      ed.setLayerShatter(layer.id, null);
+      return null;
+    }
+    if (layer.is3D) throw new Error(`layer "${layer.name}" is a 3D layer: shatter breaks a flat (2D) layer; turn its 3D switch off or nest it in a precomp`);
+    if ((layer as { cornerPin?: unknown }).cornerPin) throw new Error(`layer "${layer.name}" has a corner pin: shatter breaks the flat layer; nest it in a precomp and shatter the precomp`);
+    const o = pbObject(options, 'options');
+    const known = new Set(['startFrame', 'mode', 'pieces', 'seed', 'impact', 'impactComp', 'force', 'spin', 'gravity', 'radius', 'fadeFrames', 'cols', 'rows', 'order', 'direction', 'distance', 'tileFrames', 'stagger', 'enabled']);
+    const unknown = Object.keys(o).filter((k) => !known.has(k));
+    if (unknown.length) throw new Error(`unknown option(s) ${unknown.join(', ')}; options are ${[...known].join(', ')}`);
+    if (o.startFrame === undefined && !current) throw new Error('"options.startFrame" is required (the comp frame of the impact, or of the first tile for mode "cards")');
+    const startFrame = o.startFrame === undefined ? (current as LayerShatter).startFrame : pbNum(o.startFrame, 'options.startFrame');
+    if (o.mode !== undefined && !SHATTER_MODES.includes(o.mode as LayerShatter['mode'])) throw new Error('"options.mode" must be "shatter" (Voronoi shards) or "cards" (a grid of tiles)');
+    if (o.order !== undefined && !SHATTER_CARD_ORDERS.includes(o.order as LayerShatter['order'])) throw new Error(`"options.order" must be one of ${SHATTER_CARD_ORDERS.join(', ')}`);
+    if (o.direction !== undefined && o.direction !== 'in' && o.direction !== 'out') throw new Error('"options.direction" must be "out" (fly apart) or "in" (fly in and assemble)');
+    if (o.enabled !== undefined && typeof o.enabled !== 'boolean') throw new Error('"options.enabled" must be a boolean');
+    const pair = (v: unknown, label: string): [number, number] => {
+      if (!Array.isArray(v) || v.length !== 2 || v.some((n) => typeof n !== 'number' || !Number.isFinite(n))) throw new Error(`"${label}" must be [x, y] numbers`);
+      return [v[0] as number, v[1] as number];
+    };
+    if (o.impact !== undefined && o.impactComp !== undefined) throw new Error('pass "options.impact" (layer box 0..1) OR "options.impactComp" (comp px), not both');
+    const numKeys = ['pieces', 'seed', 'force', 'spin', 'gravity', 'radius', 'fadeFrames', 'cols', 'rows', 'distance', 'tileFrames', 'stagger'] as const;
+    const patch: Partial<LayerShatter> = {};
+    for (const k of numKeys) { const v = pbOptNum(o[k], `options.${k}`); if (v !== undefined) patch[k] = v; }
+    // The layer's placement + box at the impact frame (resolved with the modifier off: the plain layer).
+    const probe = { ...layer, visible: true, inPoint: Math.min(layer.inPoint, startFrame), outPoint: Math.max(layer.outPoint, startFrame + 1), shatter: undefined } as Layer;
+    const comp = { ...ed.composition, layers: ed.composition.layers.map((l) => (l.id === layer.id ? probe : l)) };
+    const rf = resolveFrame(comp, startFrame, { getComposition: ed.getComposition });
+    const r = rf.layers.find((l) => l.id === layer.id);
+    const glyph = r ? undefined : rf.layers.find((l) => l.id.startsWith(`${layer.id}#g`));
+    const box = r?.image ? [r.image.sourceWidth, r.image.sourceHeight] : r?.video ? [r.video.sourceWidth, r.video.sourceHeight] : r?.precomp ? [r.precomp.width, r.precomp.height] : r?.text ? [r.text.measuredWidth, r.text.measuredHeight] : null;
+    let world = r?.transform;
+    let boxWH = box;
+    if (!boxWH && glyph && layer.type === 'text') {
+      // Per-glyph text (animators): the layer box from the plain text, placed by the layer's own transform.
+      const plain = resolveFrame({ ...comp, layers: comp.layers.map((l) => (l.id === layer.id ? { ...probe, animators: [], typing: undefined, caret: undefined } as Layer : l)) }, startFrame, { getComposition: ed.getComposition }).layers.find((l) => l.id === layer.id);
+      if (plain?.text) { boxWH = [plain.text.measuredWidth, plain.text.measuredHeight]; world = plain.transform; }
+    }
+    if (!boxWH || !world || !(boxWH[0] > 0 && boxWH[1] > 0)) throw new Error(`layer "${layer.name}" draws nothing at frame ${startFrame}`);
+    if (o.impact !== undefined) { const [u, v] = pair(o.impact, 'options.impact'); patch.impactX = u; patch.impactY = v; }
+    if (o.impactComp !== undefined) {
+      const P = compToLayer(world, pair(o.impactComp, 'options.impactComp'));
+      patch.impactX = P[0] / boxWH[0] + 0.5;
+      patch.impactY = P[1] / boxWH[1] + 0.5;
+    }
+    const next = sanitizeShatter({
+      ...(current ?? SHATTER_DEFAULTS),
+      ...patch,
+      ...(o.mode !== undefined ? { mode: o.mode } : {}),
+      ...(o.order !== undefined ? { order: o.order } : {}),
+      ...(o.direction !== undefined ? { direction: o.direction } : {}),
+      enabled: o.enabled === undefined ? true : o.enabled,
+      startFrame,
+    });
+    if (!next) throw new Error('invalid shatter options');
+    const warnings: string[] = [];
+    if (patch.pieces !== undefined && next.pieces !== patch.pieces) warnings.push(`pieces clamped to ${next.pieces} (2 .. 64)`);
+    if ((patch.cols !== undefined || patch.rows !== undefined) && next.cols * next.rows < (patch.cols ?? next.cols) * (patch.rows ?? next.rows)) warnings.push(`grid clamped to ${next.cols} x ${next.rows} (at most 64 tiles)`);
+    if (next.impactX < 0 || next.impactX > 1 || next.impactY < 0 || next.impactY > 1) warnings.push('the impact point lies outside the layer box (shards still fly away from it)');
+    ed.setLayerShatter(layer.id, next);
+    const stored = (useEditorStore.getState().composition.layers.find((l) => l.id === layer.id) as { shatter?: LayerShatter } | undefined)?.shatter ?? next;
+    const impactComp = layerToComp(world, [(stored.impactX - 0.5) * boxWH[0], (stored.impactY - 0.5) * boxWH[1]]);
+    return {
+      shatter: stored,
+      pieces: stored.mode === 'cards' ? stored.cols * stored.rows : shatterPieces(stored, boxWH[0], boxWH[1]).length,
+      box: { width: boxWH[0], height: boxWH[1] },
+      impact: { u: stored.impactX, v: stored.impactY, comp: [impactComp[0], impactComp[1]] },
+      restFrame: stored.startFrame,
+      ...(warnings.length ? { warnings } : {}),
     };
   },
 
