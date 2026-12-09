@@ -176,6 +176,9 @@ await check('one tab at a time: a second pairing is refused while one is live', 
 await check('calls route by id; page errors become rejections', async () => {
   const p1 = srv.call('getState');
   const p2 = srv.call('run', ['editor.addText', {}]);
+  // Attach the rejection check now: both results can arrive in one TCP read, so p2 may
+  // reject while we still await p1, and an unhandled rejection kills the process (CI).
+  const p2Rejects = assert.rejects(p2, /nope/);
   const c1 = await tab.next();
   const c2 = await tab.next();
   assert.equal(c1.type, 'call');
@@ -184,7 +187,7 @@ await check('calls route by id; page errors become rejections', async () => {
   tab.send({ type: 'result', id: c2.id, ok: false, error: 'nope' });
   tab.send({ type: 'result', id: c1.id, ok: true, value: { layers: 3 } });
   assert.deepEqual(await p1, { layers: 3 });
-  await assert.rejects(p2, /nope/);
+  await p2Rejects;
 });
 
 await check('reload: the session key reconnects and replaces the old socket; pending calls fail cleanly', async () => {
