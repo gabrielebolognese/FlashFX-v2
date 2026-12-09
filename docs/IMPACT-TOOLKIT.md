@@ -1118,3 +1118,34 @@ at rest are exactly the layer, so a cut to the shattered layer is invisible unti
     rest == the clip (0.000/255), flying pieces in the export == render_frame (0.97/255).
 - No founder-clip run: shatter has no footage-dependent step (the pieces are pure geometry over whatever the layer
   draws); the synthetic clip covers the video path.
+
+## Impact edit recipes (from the first Impact video, Dec 2026)
+
+The toolkit's first real use was a 10 s vertical edit of range footage (three shots, one impact each, continuous
+transitions, a 3D twin). The pieces of that edit that are worth repeating are packaged as recipes (`apply_recipe`,
+`mcp/recipes/*.json`), proven live in the app on that footage. Nothing footage-specific is in them.
+
+| recipe | what it builds | key params |
+|---|---|---|
+| `film-finish` | a GRADE adjustment (custom split tone, S-curve, vignette) and above it a FILM adjustment (halation, chromatic aberration, grain v2); put type between them | `shadow`, `highlight`, `tone`, `contrast`, `vignette`, `halation`, `aberration`, `grain` |
+| `muzzle-flash` | a 2D flash at a muzzle: hot core, plume along the bore (pivots at the muzzle), two brake jets, a big soft light; all Add with an orange glow | `x`, `y`, `angle`, `size`, `slow` (timing stretch for slow-mo), `light` |
+| `line-reveal` | an amber line draws left to right at a height, then an existing layer opens vertically out of it (feathered mask) while its exposure comes up | `layerId`, `y`, `color`, `color2`, `draw`, `openDelay`, `open` |
+| `whip-pan` | a glued whip between two existing layers (same distance, same curve, keys merged), motion blur + a directional blur adjustment | `outLayer`, `inLayer`, `distance`, `direction`, `length`, `blur` |
+| `impact-word` | one heavy condensed uppercase word: back-out slam on the hit, then a left-to-right shatter | `text`, `y`, `size`, `font`, `hold`, `shatter` |
+| `silhouette-portal` | the clip's person matte (baked if needed) as a hard-edged window onto `reveal`, an amber rim, a fade-in, then the window opens about the chest with a radial push blur | `layerId`, `reveal`, `matteAssetId`, `cx`, `cy`, `hold`, `open`, `scale` |
+| `scene3d-range-world` | a Scene3D layer: navy-grey ground, gravel, a coloured twin with an iron-sight rifle in the aim pose, amber key + rim, an amber flash and a gravel-dust `blast` emitter | `shirt`, `jeans`, `boots`, `earPro`, `build`, `rifleLength` |
+
+**Recipe for an impact** (what the video does on each hit frame): `muzzle-flash` at the tracked muzzle, `shockwave-hit`
+centred on it, `impact-shake` with `direction: 180` on the footage and the flash layers, one impact frame (an exposure
+punch, an inverted frame or a white Add plate), `impact-sound` (with the shot's own sound placed by `agent.extractAudio`
+`startSec` so its onset lands on the frame), then `impact-word` one frame later.
+
+**Lessons that are now in the recipes' descriptions:**
+- A 3D scene's sky is transparent: a portal into it needs a backdrop (an unlit navy plane facing the camera).
+- Match a 3D twin to footage by overlaying the scene layer at 50% on the clip and stepping the orbit camera; then push
+  through the portal with the 3D camera's fov keyed per frame (a pure zoom equals the 2D scale of the footage).
+- Find a 3D muzzle on screen by rendering the shot frame with the kit flash on and off (`editor.updateScene3DEmitter`
+  `enabled`) and taking the start of the difference.
+- The comp duration grows with content: clamp layers (a half-speed sound) to the intended end before exporting.
+- `editor.placeAudioClip` places in whole frames; for a sample-exact onset use `agent.extractAudio` with `startSec`.
+- `import_project` re-ids every asset and no call lists assets: hang baked assets on named layers to find them again.

@@ -1,0 +1,52 @@
+{
+  "id": "impact-word",
+  "name": "Impact word (heavy condensed uppercase slams in on the hit, shatters out left to right)",
+  "category": "text",
+  "description": "One word per impact: heavy condensed uppercase (Oswald 700 by default) in off-white lands on the frame after the hit with a back-out scale slam, holds, then breaks into shards that fly left to right (B101 shatter, motion-blurred) as the next beat starts. Keep it to a single word and only where it earns its place. For a clean off-white over a graded shot put it above the grade (agent.bringToFront) and under the film-finish grain layer.",
+  "source": [
+    "Impact track video (Dec 2026): text only if it earns its place, one word per impact, heavy condensed uppercase, back-out for slams",
+    "r04 iOS search-bar piece S3: statement words land 3-8 f60 apart, one per beat (TASTE.md 5)"
+  ],
+  "taste": ["TASTE.md 2 Easing (backOut)", "TASTE.md 5 Type"],
+  "params": {
+    "text": { "type": "string", "required": true, "description": "The word (uppercase reads best)." },
+    "y": { "type": "number", "default": 0.84, "min": 0, "max": 1, "description": "Vertical position as a fraction of the comp height." },
+    "size": { "type": "number", "default": 196, "min": 20, "description": "Font size in px at 1080 wide." },
+    "font": { "type": "string", "default": "Oswald", "description": "Bundled font family (Oswald, Bebas Neue, ...)." },
+    "weight": { "type": "number", "default": 700, "description": "Font weight." },
+    "color": { "type": "color", "default": "#F2EEE6", "description": "Text colour (off-white)." },
+    "hold": { "type": "number", "default": 24, "min": 4, "description": "Frames at 30 fps from the slam to the shatter." },
+    "shatter": { "type": "boolean", "default": true, "description": "Break out in shards (false = it just cuts out at the end)." },
+    "seed": { "type": "integer", "default": 1, "description": "Shard layout seed." },
+    "name": { "type": "string", "default": "", "description": "Layer name (default: Word <text>)." }
+  },
+  "length30": "hold + 18",
+  "checkFrames30": ["1", "7", "hold + 6"],
+  "lets": {
+    "FS": "size * W / 1080",
+    "TY": "H * y",
+    "exitF": "t(hold)"
+  },
+  "steps": [
+    { "id": "t", "action": "editor.createQuickText", "args": { "x": "{{CX}}", "y": "{{TY}}", "text": "{{text}}" }, "layer": true },
+    { "let": { "T": "@t.result != null ? @t.result : @t.activeLayerId" } },
+    { "action": "editor.renameLayer", "args": { "id": "{{T}}", "name": "{{name != '' ? name : 'Word ' + text}}" } },
+    { "action": "editor.updateLayerProperty", "args": { "layerId": "{{T}}", "path": "content.spans.0.style.fontFamily", "value": "{{font}}" } },
+    { "action": "editor.updateLayerProperty", "args": { "layerId": "{{T}}", "path": "content.spans.0.style.fontWeight", "value": "{{weight}}" } },
+    { "action": "editor.updateLayerProperty", "args": { "layerId": "{{T}}", "path": "content.spans.0.style.fontSize", "value": "{{FS}}" } },
+    { "action": "editor.updateLayerProperty", "args": { "layerId": "{{T}}", "path": "animOverrides.fontSize.defaultValue", "value": "{{FS}}" } },
+    { "action": "editor.updateLayerProperty", "args": { "layerId": "{{T}}", "path": "animOverrides.letterSpacing.defaultValue", "value": "{{FS * 0.05}}" } },
+    { "action": "editor.updateLayerProperty", "args": { "layerId": "{{T}}", "path": "content.spans.0.style.color", "value": "{{color}}" } },
+    { "action": "agent.placeText", "args": { "layerId": "{{T}}", "y": "{{TY}}" } },
+    { "action": "agent.setClipTiming", "args": { "layerId": "{{T}}", "timing": { "startFrame": "{{start}}", "endFrame": "{{end}}" } } },
+    { "action": "editor.setKeyframes", "args": { "layerId": "{{T}}", "propertyPath": "transform.scale", "keyframes": [
+      { "frame": "{{start}}", "value": [1.42, 1.42], "ease": "backOut" }, { "frame": "{{t(7)}}", "value": [1, 1] }] } },
+    { "action": "editor.setKeyframes", "args": { "layerId": "{{T}}", "propertyPath": "transform.opacity", "keyframes": [
+      { "frame": "{{start}}", "value": 0, "ease": "expoOut" }, { "frame": "{{t(2)}}", "value": 1 }] } },
+    { "action": "editor.updateLayerProperty", "args": { "layerId": "{{T}}", "path": "motionBlur", "value": true } },
+    { "when": "shatter", "action": "agent.shatterLayer", "args": { "layerId": "{{T}}", "options": {
+      "startFrame": "{{exitF}}", "mode": "shatter", "impact": [0.02, 0.55], "pieces": 22, "seed": "{{seed}}", "force": 1500, "spin": 160, "gravity": 500, "fadeFrames": "{{f(14)}}" } } }
+  ],
+  "returns": { "layerId": "{{T}}", "exitFrame": "{{exitF}}", "endFrame": "{{end}}" },
+  "example": { "params": { "text": "FOCUS" }, "startFrame": 61 }
+}

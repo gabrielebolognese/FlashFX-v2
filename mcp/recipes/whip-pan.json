@@ -1,0 +1,49 @@
+{
+  "id": "whip-pan",
+  "name": "Whip pan between two shots (glued, motion-blurred, left to right)",
+  "category": "transition",
+  "description": "A whip from one shot to the next without a cut: the outgoing layer travels `distance` px sideways while the incoming layer travels the same distance on the same curve from its rest position minus that distance, so the two pictures stay glued edge to edge and the frame is never empty; both get motion blur and a horizontal directional blur adjustment smears the pan at its fastest. The keys MERGE into existing position keys (shake keys before the whip stay). Both layers must be visible over the whole recipe span (start the incoming clip at `start` or earlier). `distance` = the outgoing picture's width + the incoming picture's half width - (incoming rest x - outgoing rest x); 0 = the comp width (two centred full-frame shots).",
+  "source": [
+    "Impact track video (Dec 2026): a whip along the barrel, left to right (the direction law: travel left to right)",
+    "r04 iOS search-bar piece: whip zoom 3 f60 to 151 %, accelerating into the cut on an ease-in (TASTE.md 2, 4)"
+  ],
+  "taste": ["TASTE.md 4 Durations (whip)", "TASTE.md 10 Transitions"],
+  "params": {
+    "outLayer": { "type": "layerId", "description": "The outgoing shot." },
+    "inLayer": { "type": "layerId", "description": "The incoming shot (resting where it should land)." },
+    "distance": { "type": "number", "default": 0, "min": 0, "description": "Pan distance in px (0 = the comp width)." },
+    "direction": { "type": "enum", "enum": ["right", "left"], "default": "right", "description": "Where the pictures travel: right = left to right." },
+    "length": { "type": "number", "default": 16, "min": 4, "description": "Frames at 30 fps of the whole whip." },
+    "blur": { "type": "number", "default": 60, "min": 0, "description": "Peak directional blur radius in px (0 = motion blur only)." }
+  },
+  "length30": "length",
+  "checkFrames30": ["length * 0.25", "length * 0.5", "length * 0.75"],
+  "clip": false,
+  "lets": {
+    "D": "(distance > 0 ? distance : W) * (direction == 'right' ? 1 : -1)",
+    "mid": "start + max(1, round((end - start) / 2))",
+    "ease": "[0.65, 0, 0.35, 1]"
+  },
+  "steps": [
+    { "id": "o", "tool": "get_layer", "args": { "layerId": "{{outLayer}}" } },
+    { "id": "i", "tool": "get_layer", "args": { "layerId": "{{inLayer}}" } },
+    { "let": { "p": "@o.result.transform.position.defaultValue", "q": "@i.result.transform.position.defaultValue" } },
+    { "action": "editor.updateLayerProperty", "args": { "layerId": "{{outLayer}}", "path": "motionBlur", "value": true } },
+    { "action": "editor.updateLayerProperty", "args": { "layerId": "{{inLayer}}", "path": "motionBlur", "value": true } },
+    { "action": "editor.setKeyframes", "args": { "layerId": "{{outLayer}}", "propertyPath": "transform.position", "merge": true, "keyframes": [
+      { "frame": "{{start}}", "value": ["{{p[0]}}", "{{p[1]}}"], "ease": "{{ease}}" }, { "frame": "{{end}}", "value": ["{{p[0] + D}}", "{{p[1]}}"] }] } },
+    { "action": "editor.setKeyframes", "args": { "layerId": "{{inLayer}}", "propertyPath": "transform.position", "merge": true, "keyframes": [
+      { "frame": "{{start}}", "value": ["{{q[0] - D}}", "{{q[1]}}"], "ease": "{{ease}}" }, { "frame": "{{end}}", "value": ["{{q[0]}}", "{{q[1]}}"] }] } },
+    { "when": "blur > 0", "id": "wb", "action": "editor.addAdjustmentLayer", "args": {}, "layer": true },
+    { "let": { "B": "@wb.activeLayerId" } },
+    { "when": "blur > 0", "action": "editor.renameLayer", "args": { "id": "{{B}}", "name": "Whip blur" } },
+    { "when": "blur > 0", "action": "agent.setClipTiming", "args": { "layerId": "{{B}}", "timing": { "startFrame": "{{start}}", "endFrame": "{{end + 1}}" } } },
+    { "when": "blur > 0", "action": "editor.updateLayerProperty", "args": { "layerId": "{{B}}", "path": "blur", "value": { "enabled": true, "type": "directional", "radius": 0, "angle": 0, "centerX": 0.5, "centerY": 0.5, "strength": 0, "passes": 2 } } },
+    { "when": "blur > 0", "action": "editor.setKeyframes", "args": { "layerId": "{{B}}", "propertyPath": "blur.radius", "keyframes": [
+      { "frame": "{{start}}", "value": 0, "ease": "expoIn" }, { "frame": "{{mid}}", "value": "{{blur}}", "ease": "expoOut" }, { "frame": "{{max(end, mid + 1)}}", "value": 0 }] } },
+    { "when": "blur > 0", "action": "editor.setKeyframes", "args": { "layerId": "{{B}}", "propertyPath": "blur.strength", "keyframes": [
+      { "frame": "{{start}}", "value": 0, "ease": "expoIn" }, { "frame": "{{mid}}", "value": 1, "ease": "expoOut" }, { "frame": "{{max(end, mid + 1)}}", "value": 0 }] } }
+  ],
+  "returns": { "outLayer": "{{outLayer}}", "inLayer": "{{inLayer}}", "distance": "{{D}}", "blurLayerId": "{{B}}", "endFrame": "{{end}}" },
+  "example": { "params": { "outLayer": "LAYER_A", "inLayer": "LAYER_B" }, "startFrame": 88 }
+}

@@ -514,6 +514,12 @@ Never leave real motion on linear (the default for `addKeyframe`), except progre
   playing inside its shards). Put what the break reveals BELOW the layer. Calling it again merges options; `null`
   removes it; one undo step. Turn on the layer's motion blur for streaking shards. Not on 3D-switched or
   corner-pinned layers (nest them in a precomp). Recipe `shatter-impact`. Details: `docs/IMPACT-TOOLKIT.md`.
+- **Impact edit recipes (from the first Impact video).** `film-finish` (navy / amber grade under the type, grain +
+  halation + CA over everything), `muzzle-flash` (2D flash at a tracked muzzle, `slow` for slow-mo), `line-reveal`
+  (an amber line draws across, the shot opens out of it), `whip-pan` (two shots glued edge to edge, motion + directional
+  blur), `impact-word` (one heavy condensed word slams in, shatters out left to right), `silhouette-portal` (the person
+  matte becomes a window onto a 3D twin, then opens), `scene3d-range-world` (the low-poly twin world). How they combine:
+  `docs/IMPACT-TOOLKIT.md` > "Impact edit recipes".
 - **Effects on text and shapes (B57).** `agent.applyLayerEffects { layerId, effects: [{ effect, params? }], mode? }`
   puts an effect stack on any visual layer. A text / shape layer is first nested in a precomp
   (it stays editable inside: `editor.enterPrecomp { compositionId }`), and the stack runs on the precomp

@@ -1,0 +1,98 @@
+{
+  "id": "muzzle-flash",
+  "name": "Muzzle flash on footage (hot core, plume, brake jets, local light; all Add)",
+  "category": "accent",
+  "description": "A 2D muzzle flash drawn over footage or CG at the muzzle tip: a white-hot core that pops on the shot frame, a plume along the barrel (pivoting at the muzzle, so `angle` follows the bore), two short side jets from the brake and a large soft amber light that lifts everything around it and decays. Every piece is a radial-gradient shape in Add (it reads as light, never as a card) with an orange glow on the core and plume. `slow` stretches the timing for a slow-motion shot (4 = a 0.25x ramp). Place it with agent.trackPoint numbers (a muzzle track) and pair it with shockwave-hit and impact-shake on the same frame; include its layers in the shake so they kick with the picture.",
+  "source": [
+    "Impact track video (Dec 2026): amber-to-orange for all energy, one flash per shot, expo-out for impacts",
+    "r05 surreal lyric video: impact moments land on one frame and the energy decays fast (TASTE.md 3, 10)"
+  ],
+  "taste": ["TASTE.md 3 Timing (fast in, slow out)", "TASTE.md 10 Transitions (flash)"],
+  "params": {
+    "x": { "type": "number", "default": 0.77, "min": 0, "max": 1, "description": "Muzzle tip X as a fraction of the comp width." },
+    "y": { "type": "number", "default": 0.38, "min": 0, "max": 1, "description": "Muzzle tip Y as a fraction of the comp height." },
+    "angle": { "type": "number", "default": 0, "description": "Bore direction in degrees (0 = the gun points screen right, positive turns clockwise)." },
+    "size": { "type": "number", "default": 1, "min": 0.2, "max": 4, "description": "Scale of the whole flash (1 = sized for a full-body shot at 1080 wide)." },
+    "slow": { "type": "number", "default": 1, "min": 1, "max": 8, "description": "Timing stretch for slow motion (1 = real time)." },
+    "light": { "type": "number", "default": 1, "min": 0, "max": 1, "description": "Peak strength of the local light around the muzzle (0 = none)." },
+    "name": { "type": "string", "default": "Flash", "description": "Layer name prefix." }
+  },
+  "length30": "max(4 * slow, 12 * min(slow, 1.6))",
+  "checkFrames30": ["0", "1", "3"],
+  "lets": {
+    "MX": "W * x",
+    "MY": "H * y",
+    "d1": "max(1, round(f(1) * slow))",
+    "d15": "max(2, round(f(1.5) * slow))",
+    "d2": "max(2, round(f(2) * slow))",
+    "d3": "max(3, round(f(3) * slow))",
+    "d4": "max(4, round(f(4) * slow))",
+    "dl": "max(5, round(f(12) * min(slow, 1.6)))",
+    "lightPeak": "slow > 1 ? light * 0.7 : light"
+  },
+  "steps": [
+    { "id": "core", "action": "editor.addShapeLayer", "args": { "opts": { "type": "circle", "x": "{{MX + 18 * size - PX}}", "y": "{{MY - PY}}", "width": "{{150 * size}}", "height": "{{120 * size}}", "radius": 0, "name": "{{name}} core" } }, "layer": true, "root": true },
+    { "let": { "C": "@core.result" } },
+    { "action": "agent.setClipTiming", "args": { "layerId": "{{C}}", "timing": { "startFrame": "{{start}}", "endFrame": "{{start + d4}}" } } },
+    { "action": "editor.updateLayerProperty", "args": { "layerId": "{{C}}", "path": "materialConfig", "value": { "enabled": true, "layers": [{ "id": "r", "type": "radial", "radialType": "center", "blendMode": "normal", "opacity": 100, "colorStops": [
+      { "id": "a", "color": "#FFFFFF", "opacity": 100, "position": 0 }, { "id": "b", "color": "#FFE6A6", "opacity": 95, "position": 30 },
+      { "id": "c", "color": "#FFB800", "opacity": 70, "position": 55 }, { "id": "d", "color": "#FF6200", "opacity": 0, "position": 100 }] }] } } },
+    { "action": "editor.setKeyframes", "args": { "layerId": "{{C}}", "propertyPath": "transform.scale", "keyframes": [
+      { "frame": "{{start}}", "value": [0.35, 0.35], "ease": "expoOut" }, { "frame": "{{start + d1}}", "value": [1.15, 1.05], "ease": "ease-in" }, { "frame": "{{start + d4}}", "value": [0.5, 0.45] }] } },
+    { "action": "editor.setKeyframes", "args": { "layerId": "{{C}}", "propertyPath": "transform.opacity", "keyframes": [
+      { "frame": "{{start}}", "value": 1, "ease": "hold" }, { "frame": "{{start + d15}}", "value": 1, "ease": "expoOut" }, { "frame": "{{start + d4}}", "value": 0 }] } },
+
+    { "id": "plume", "action": "editor.addShapeLayer", "args": { "opts": { "type": "circle", "x": "{{MX + 210 * size - PX}}", "y": "{{MY - PY}}", "width": "{{420 * size}}", "height": "{{92 * size}}", "radius": 0, "name": "{{name}} plume" } }, "layer": true, "root": true },
+    { "let": { "P": "@plume.result" } },
+    { "action": "agent.setClipTiming", "args": { "layerId": "{{P}}", "timing": { "startFrame": "{{start}}", "endFrame": "{{start + d3}}" } } },
+    { "action": "editor.updateLayerProperty", "args": { "layerId": "{{P}}", "path": "materialConfig", "value": { "enabled": true, "layers": [{ "id": "r", "type": "radial", "radialType": "center", "blendMode": "normal", "opacity": 100, "colorStops": [
+      { "id": "a", "color": "#FFF4D6", "opacity": 100, "position": 0 }, { "id": "b", "color": "#FFB800", "opacity": 85, "position": 35 },
+      { "id": "c", "color": "#FF6200", "opacity": 40, "position": 70 }, { "id": "d", "color": "#FF6200", "opacity": 0, "position": 100 }] }] } } },
+    { "action": "editor.updateLayerProperty", "args": { "layerId": "{{P}}", "path": "transform.anchor.defaultValue", "value": ["{{-210 * size}}", 0] } },
+    { "action": "editor.updateLayerProperty", "args": { "layerId": "{{P}}", "path": "transform.rotation.defaultValue", "value": "{{angle}}" } },
+    { "action": "editor.setKeyframes", "args": { "layerId": "{{P}}", "propertyPath": "transform.scale", "keyframes": [
+      { "frame": "{{start}}", "value": [0.25, 0.6], "ease": "expoOut" }, { "frame": "{{start + d1}}", "value": [1, 1], "ease": "ease-in" }, { "frame": "{{start + d3}}", "value": [1.25, 0.4] }] } },
+    { "action": "editor.setKeyframes", "args": { "layerId": "{{P}}", "propertyPath": "transform.opacity", "keyframes": [
+      { "frame": "{{start}}", "value": 1, "ease": "hold" }, { "frame": "{{start + d1}}", "value": 1, "ease": "expoOut" }, { "frame": "{{start + d3}}", "value": 0 }] } },
+
+    {
+      "forEach": "[-62, 62]", "as": "jetAngle", "index": "j",
+      "steps": [
+        { "id": "jet{{j}}", "action": "editor.addShapeLayer", "args": { "opts": { "type": "circle", "x": "{{MX + 93 * size - PX}}", "y": "{{MY - PY}}", "width": "{{170 * size}}", "height": "{{34 * size}}", "radius": 0, "name": "{{name}} jet {{j + 1}}" } }, "layer": true, "root": true },
+        { "let": { "J": "j == 0 ? @jet0.result : @jet1.result" } },
+        { "action": "agent.setClipTiming", "args": { "layerId": "{{J}}", "timing": { "startFrame": "{{start}}", "endFrame": "{{start + d2}}" } } },
+        { "action": "editor.updateLayerProperty", "args": { "layerId": "{{J}}", "path": "materialConfig", "value": { "enabled": true, "layers": [{ "id": "r", "type": "radial", "radialType": "center", "blendMode": "normal", "opacity": 100, "colorStops": [
+          { "id": "a", "color": "#FFF1C9", "opacity": 100, "position": 0 }, { "id": "b", "color": "#FFB800", "opacity": 70, "position": 45 }, { "id": "c", "color": "#FF6200", "opacity": 0, "position": 100 }] }] } } },
+        { "action": "editor.updateLayerProperty", "args": { "layerId": "{{J}}", "path": "transform.anchor.defaultValue", "value": ["{{-85 * size}}", 0] } },
+        { "action": "editor.updateLayerProperty", "args": { "layerId": "{{J}}", "path": "transform.rotation.defaultValue", "value": "{{angle + jetAngle}}" } },
+        { "action": "editor.setKeyframes", "args": { "layerId": "{{J}}", "propertyPath": "transform.scale", "keyframes": [
+          { "frame": "{{start}}", "value": [0.3, 0.6], "ease": "expoOut" }, { "frame": "{{start + d2}}", "value": [1.1, 0.7] }] } },
+        { "action": "editor.setKeyframes", "args": { "layerId": "{{J}}", "propertyPath": "transform.opacity", "keyframes": [
+          { "frame": "{{start}}", "value": 1, "ease": "expoOut" }, { "frame": "{{start + d2}}", "value": 0 }] } },
+        { "action": "editor.setBlendMode", "args": { "layerId": "{{J}}", "mode": "add" } }
+      ]
+    },
+
+    { "id": "lt", "when": "light > 0", "action": "editor.addShapeLayer", "args": { "opts": { "type": "circle", "x": "{{MX - PX}}", "y": "{{MY - PY}}", "width": "{{1700 * size}}", "height": "{{1700 * size}}", "radius": 0, "name": "{{name}} light" } }, "layer": true, "root": true },
+    { "let": { "LT": "@lt.result" } },
+    { "when": "light > 0", "action": "agent.setClipTiming", "args": { "layerId": "{{LT}}", "timing": { "startFrame": "{{start}}", "endFrame": "{{start + dl}}" } } },
+    { "when": "light > 0", "action": "editor.updateLayerProperty", "args": { "layerId": "{{LT}}", "path": "materialConfig", "value": { "enabled": true, "layers": [{ "id": "r", "type": "radial", "radialType": "center", "blendMode": "normal", "opacity": 100, "colorStops": [
+      { "id": "a", "color": "#FFC46B", "opacity": 55, "position": 0 }, { "id": "b", "color": "#FF6200", "opacity": 22, "position": 35 }, { "id": "c", "color": "#FF6200", "opacity": 0, "position": 100 }] }] } } },
+    { "when": "light > 0", "action": "editor.setKeyframes", "args": { "layerId": "{{LT}}", "propertyPath": "transform.opacity", "keyframes": [
+      { "frame": "{{start}}", "value": "{{lightPeak}}", "ease": "expoOut" }, { "frame": "{{start + dl}}", "value": 0 }] } },
+    { "when": "light > 0", "action": "editor.setBlendMode", "args": { "layerId": "{{LT}}", "mode": "add" } },
+
+    { "action": "editor.setBlendMode", "args": { "layerId": "{{C}}", "mode": "add" } },
+    { "action": "editor.setBlendMode", "args": { "layerId": "{{P}}", "mode": "add" } },
+    { "action": "editor.enableLayerEffect", "args": { "layerId": "{{C}}", "kind": "glow" } },
+    { "action": "editor.updateLayerProperty", "args": { "layerId": "{{C}}", "path": "glow.color", "value": [1, 0.384, 0, 1] } },
+    { "action": "editor.updateLayerProperty", "args": { "layerId": "{{C}}", "path": "glow.radius", "value": "{{46 * size}}" } },
+    { "action": "editor.updateLayerProperty", "args": { "layerId": "{{C}}", "path": "glow.intensity", "value": 1.6 } },
+    { "action": "editor.enableLayerEffect", "args": { "layerId": "{{P}}", "kind": "glow" } },
+    { "action": "editor.updateLayerProperty", "args": { "layerId": "{{P}}", "path": "glow.color", "value": [1, 0.384, 0, 1] } },
+    { "action": "editor.updateLayerProperty", "args": { "layerId": "{{P}}", "path": "glow.radius", "value": "{{46 * size}}" } },
+    { "action": "editor.updateLayerProperty", "args": { "layerId": "{{P}}", "path": "glow.intensity", "value": 1.6 } }
+  ],
+  "returns": { "core": "{{C}}", "plume": "{{P}}", "jets": ["{{@jet0.result}}", "{{@jet1.result}}"], "light": "{{LT}}", "endFrame": "{{end}}" },
+  "example": { "params": { "x": 0.77, "y": 0.38 }, "startFrame": 60 }
+}

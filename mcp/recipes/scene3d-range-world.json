@@ -1,0 +1,63 @@
+{
+  "id": "scene3d-range-world",
+  "name": "3D range world (low-poly twin of a shooter in the navy void, gravel, amber key + rim)",
+  "category": "3d",
+  "description": "The Impact video's 3D world as one call: a real Scene3D layer with a dark navy-grey ground (a faint check so camera moves read), scattered low-poly gravel, the kit humanoid as a twin of a real shooter (shirt / jeans / boots / ear-protection colours are params; plaid shirt, vest and ripped jeans built in), an iron-sight rifle in his hands at `rifleLength` (set it to match the real rifle's length against the body), the aim pose, a cool ambient + warm amber key + amber-orange rim, the flash tuned amber and smaller, and a `blast` debris emitter (gravel dust) under the muzzle. No triggers or camera moves: add shots with editor.addScene3DTriggers (rifle-flash, rifle-casings, blast) and poses with editor.setScene3DPose (rig `twin`), key scene3d.camera.* for the orbit (keep the muzzle away from the lens: orbit behind the shoulder), scene3d.time for bullet time. To match a footage frame, overlay the layer at 50% on the clip and step the camera (the build that made the Impact video landed on target [0.36, 1.19, 0], distance 4.6, azimuth 30, elevation 3, fov 24 for a tight torso crop).",
+  "source": [
+    "Impact track video (Dec 2026): a low-poly 3D twin in the same pose, an orbiting camera in slow motion as the biggest impact lands (casings, flash, gravel dust)",
+    "r06 dark AI product promo: a dark space with warm key light and a slow camera drift (TASTE.md 9)"
+  ],
+  "taste": ["TASTE.md 9 Camera", "TASTE.md 1 Palette"],
+  "params": {
+    "shirt": { "type": "string", "default": "#2B4C94", "description": "Shirt base colour (plaid lines are light, crossings navy)." },
+    "jeans": { "type": "string", "default": "#3D73C2", "description": "Jeans colour." },
+    "boots": { "type": "string", "default": "#EBA81A", "description": "Boot upper colour." },
+    "earPro": { "type": "string", "default": "#C7331F", "description": "Ear-protection cup colour." },
+    "skin": { "type": "string", "default": "#CC9978", "description": "Skin colour." },
+    "build": { "type": "number", "default": 1.08, "min": 0.7, "max": 1.4, "description": "Girth of the twin." },
+    "rifleLength": { "type": "number", "default": 1.25, "min": 0.6, "max": 1.6, "description": "Rifle length in scene units (1.75 = the twin's height)." },
+    "ground": { "type": "string", "default": "#262A33", "description": "Ground colour (near the navy base so the horizon melts away)." },
+    "rim": { "type": "string", "default": "#FF8A2A", "description": "Rim light colour (the energy colour)." },
+    "name": { "type": "string", "default": "3D range world", "description": "Layer name." }
+  },
+  "length30": "120",
+  "checkFrames30": ["0", "60"],
+  "lets": {
+    "gravel": "[[-1.9, 1.2, 0.05], [-1.2, -0.9, 0.04], [-0.7, 1.6, 0.06], [0.6, 1.3, 0.035], [1.4, 0.8, 0.05], [2.1, -0.6, 0.045], [2.8, 1.5, 0.06], [-2.6, -0.3, 0.05], [0.9, -1.4, 0.04], [-0.3, -1.8, 0.055], [1.8, 2.1, 0.04], [3.2, 0.2, 0.05], [-1.5, 2.4, 0.045], [0.2, 2.6, 0.06], [2.4, -1.9, 0.05], [-3.0, 1.0, 0.04]]"
+  },
+  "steps": [
+    { "id": "scene", "action": "editor.addScene3DLayer", "args": { "options": { "preset": "empty", "name": "{{name}}" } }, "layer": true },
+    { "let": { "L": "@scene.result" } },
+    { "action": "agent.setClipTiming", "args": { "layerId": "{{L}}", "timing": { "startFrame": "{{start}}", "endFrame": "{{end}}" } } },
+    { "action": "editor.addScene3DNode", "args": { "layerId": "{{L}}", "spec": { "id": "ground", "name": "Ground", "mesh": { "kind": "plane", "width": 60, "depth": 60 },
+      "material": { "baseColor": "{{ground}}", "pattern": { "kind": "check", "scale": 0.6, "color": "{{slice(mix(rgba(ground), '#ffffff', 0.04), 0, 3)}}" }, "shading": 1 } } } },
+    { "action": "editor.addScene3DHumanoid", "args": { "layerId": "{{L}}", "spec": { "id": "twin", "name": "Twin", "rotationY": 90, "height": 1.75, "build": "{{build}}",
+      "earProtection": true, "vest": true, "rips": true, "pose": "aim", "colors": {
+        "skin": "{{slice(rgba(skin), 0, 3)}}", "hair": [0.12, 0.1, 0.09],
+        "shirt": "{{slice(rgba(shirt), 0, 3)}}", "shirtLines": [0.86, 0.88, 0.92], "shirtCross": [0.06, 0.09, 0.2],
+        "vest": [0.07, 0.09, 0.15], "jeans": "{{slice(rgba(jeans), 0, 3)}}", "rips": "{{slice(mix(rgba(jeans), '#ffffff', 0.6), 0, 3)}}",
+        "boots": "{{slice(rgba(boots), 0, 3)}}", "soles": [0.07, 0.07, 0.07], "earPro": "{{slice(rgba(earPro), 0, 3)}}", "band": [0.08, 0.08, 0.08] } } } },
+    { "action": "editor.addScene3DRifle", "args": { "layerId": "{{L}}", "spec": { "id": "rifle", "attachTo": "twin", "sight": "iron", "length": "{{rifleLength}}",
+      "colors": { "body": [0.08, 0.08, 0.09], "stock": [0.08, 0.08, 0.09], "metal": [0.2, 0.21, 0.23] } } } },
+    {
+      "forEach": "gravel", "as": "g", "index": "gi",
+      "steps": [
+        { "action": "editor.addScene3DNode", "args": { "layerId": "{{L}}", "spec": { "id": "gravel-{{gi}}", "name": "Gravel {{gi + 1}}",
+          "mesh": { "kind": "rock", "radius": "{{g[2]}}", "detail": 1, "seed": "{{100 + gi}}", "roughness": 0.4 },
+          "material": { "baseColor": "{{gi % 2 == 0 ? '#5a5853' : '#4b4946'}}", "shading": 1 },
+          "position": ["{{g[0]}}", "{{g[2] * 0.35}}", "{{g[1]}}"], "rotation": ["{{gi * 7 % 40}}", "{{gi * 47 % 360}}", "{{gi * 13 % 40}}"], "scale": [1, 0.6, 1] } } }
+      ]
+    },
+    { "action": "editor.updateScene3DLight", "args": { "layerId": "{{L}}", "lightId": "ambient", "patch": { "color": "#5a6a8c", "intensity": 0.42 } } },
+    { "action": "editor.updateScene3DLight", "args": { "layerId": "{{L}}", "lightId": "key", "patch": { "color": "#ffd9a0", "intensity": 1.1, "azimuth": 35, "elevation": 40 } } },
+    { "action": "editor.updateScene3DLight", "args": { "layerId": "{{L}}", "lightId": "rim", "patch": { "color": "{{rim}}", "intensity": 1.2, "power": 2.5 } } },
+    { "action": "editor.addScene3DLight", "args": { "layerId": "{{L}}", "spec": { "kind": "directional", "id": "fill", "color": "#8fa3c8", "intensity": 0.25, "azimuth": -60, "elevation": 15 } } },
+    { "action": "editor.updateScene3DEmitter", "args": { "layerId": "{{L}}", "emitterId": "rifle-flash", "patch": { "params": { "size": 0.24, "duration": 3, "spikes": 4, "intensity": 2.2, "color": [1, 0.86, 0.55], "color2": [1, 0.42, 0.08], "lightIntensity": 3.2, "lightRange": 3.4, "lightColor": [1, 0.62, 0.2] } } } },
+    { "action": "editor.updateScene3DEmitter", "args": { "layerId": "{{L}}", "emitterId": "rifle-casings", "patch": { "params": { "speed": 2.2, "spin": 1000, "size": 0.03, "restitution": 0.3 } } } },
+    { "action": "editor.addScene3DEmitter", "args": { "layerId": "{{L}}", "spec": { "kind": "debris", "id": "blast", "position": ["{{rifleLength + 0.05}}", 0.02, 0.15], "direction": [0.6, 1, 0.1], "triggers": [], "seed": 31,
+      "params": { "count": 22, "speed": 2.6, "spread": 55, "size": 0.035, "dustCount": 14, "dustSize": 0.42, "dustGrowth": 3.2, "dustLifetime": 2.2, "dustColor": [0.62, 0.55, 0.47], "dustOpacity": 0.6 } } } },
+    { "action": "editor.setScene3DCamera", "args": { "layerId": "{{L}}", "patch": { "target": [0.6, 1.0, 0], "distance": 6.2, "azimuth": 12, "elevation": 4, "fov": 34 } } }
+  ],
+  "returns": { "layerId": "{{L}}", "rigId": "twin", "rifleId": "rifle", "emitters": ["rifle-flash", "rifle-casings", "blast"], "endFrame": "{{end}}" },
+  "example": { "params": {}, "startFrame": 0 }
+}

@@ -1,0 +1,469 @@
+{
+  "id": "silhouette-portal",
+  "name": "Silhouette portal (a person becomes a window onto another layer, then it opens)",
+  "category": "transition",
+  "description": "A match-cut through a person: the clip's person matte (B97) becomes a hard-edged window that shows the `reveal` layer (a 3D twin in the same pose, another shot, a texture) with a thin amber rim on its edge; the reveal fades in inside the silhouette, holds, then the window opens: it scales up about the portal point (the chest) on an ease-in until the reveal fills the frame, with a radial push blur from the same point. The matte asset is baked first when `matteAssetId` is empty (the whole recipe span; it can take minutes). The matte and rim layers are placed directly above the clip; keep the reveal layer above the clip too. For a camera push during the opening, scale the clip and the matte together, or key the reveal's 3D camera fov (a pure zoom). The reveal must be opaque inside the silhouette: a 3D scene's sky is transparent and would show the rim and the clip through it, so give the scene a backdrop (an unlit navy plane facing the camera, behind the subject) or put a solid layer under it.",
+  "source": [
+    "Impact track video (Dec 2026): the silhouette matte opens like a portal, the camera pushes through and match-cuts on pose into the 3D world",
+    "r05 surreal lyric video: transitions through a shape on the subject instead of a cut (TASTE.md 10)"
+  ],
+  "taste": [
+    "TASTE.md 10 Transitions",
+    "TASTE.md 2 Easing (ease-in into a cut)"
+  ],
+  "params": {
+    "layerId": {
+      "type": "layerId",
+      "description": "The video clip with the person."
+    },
+    "reveal": {
+      "type": "layerId",
+      "description": "The layer seen through the silhouette (above the clip)."
+    },
+    "matteAssetId": {
+      "type": "string",
+      "default": "",
+      "description": "An existing silhouette matte asset of this clip (agent.createSilhouetteMatte); empty = bake one now."
+    },
+    "cx": {
+      "type": "number",
+      "default": 0.24,
+      "min": 0,
+      "max": 1,
+      "description": "Portal point X (comp fraction): inside the torso."
+    },
+    "cy": {
+      "type": "number",
+      "default": 0.52,
+      "min": 0,
+      "max": 1,
+      "description": "Portal point Y (comp fraction)."
+    },
+    "hold": {
+      "type": "number",
+      "default": 8,
+      "min": 0,
+      "description": "Frames at 30 fps the reveal shows inside the silhouette before it opens."
+    },
+    "open": {
+      "type": "number",
+      "default": 22,
+      "min": 4,
+      "description": "Frames at 30 fps of the opening."
+    },
+    "scale": {
+      "type": "number",
+      "default": 12,
+      "min": 2,
+      "description": "Final window scale (large enough that the torso covers the frame)."
+    },
+    "rim": {
+      "type": "color",
+      "default": "#FF5A00",
+      "description": "Rim colour."
+    },
+    "rimWidth": {
+      "type": "number",
+      "default": 0.026,
+      "min": 0,
+      "max": 0.2,
+      "description": "Rim width as a fraction of the silhouette size."
+    },
+    "pushBlur": {
+      "type": "number",
+      "default": 0.42,
+      "min": 0,
+      "max": 1,
+      "description": "Peak radial push blur during the opening (0 = none)."
+    }
+  },
+  "length30": "hold + open + 8",
+  "checkFrames30": [
+    "4",
+    "hold + 2",
+    "hold + open * 0.6",
+    "hold + open"
+  ],
+  "lets": {
+    "PXc": "W * cx",
+    "PYc": "H * cy",
+    "oS": "t(6 + hold)",
+    "oE": "t(6 + hold + open)",
+    "ease": "[0.7, 0, 0.84, 0]"
+  },
+  "steps": [
+    {
+      "id": "bake",
+      "when": "matteAssetId == ''",
+      "action": "agent.createSilhouetteMatte",
+      "args": {
+        "layerId": "{{layerId}}",
+        "options": {
+          "apply": "none",
+          "startFrame": "{{start}}",
+          "endFrame": "{{end}}"
+        }
+      }
+    },
+    {
+      "let": {
+        "MA": "matteAssetId != '' ? matteAssetId : @bake.result.assetId"
+      }
+    },
+    {
+      "id": "pm",
+      "action": "editor.addSilhouetteMatteLayer",
+      "args": {
+        "sourceLayerId": "{{layerId}}",
+        "matteAssetId": "{{MA}}",
+        "opts": {
+          "mode": "layer",
+          "name": "Portal matte"
+        }
+      },
+      "layer": true
+    },
+    {
+      "id": "pr",
+      "action": "editor.addSilhouetteMatteLayer",
+      "args": {
+        "sourceLayerId": "{{layerId}}",
+        "matteAssetId": "{{MA}}",
+        "opts": {
+          "mode": "layer",
+          "name": "Portal rim"
+        }
+      },
+      "layer": true
+    },
+    {
+      "let": {
+        "PM": "@pm.result",
+        "PR": "@pr.result"
+      }
+    },
+    {
+      "id": "src",
+      "tool": "get_layer",
+      "args": {
+        "layerId": "{{PM}}"
+      }
+    },
+    {
+      "let": {
+        "p0": "len(@src.result.transform.position.defaultValue) == 0 ? [CX, CY] : @src.result.transform.position.defaultValue",
+        "s0": "len(@src.result.transform.scale.defaultValue) == 0 ? [1, 1] : @src.result.transform.scale.defaultValue"
+      }
+    },
+    {
+      "let": {
+        "k": "1 + rimWidth"
+      }
+    },
+    {
+      "action": "editor.setLayerEffects",
+      "args": {
+        "layerId": "{{PM}}",
+        "effects": [
+          {
+            "type": 120,
+            "enabled": true,
+            "params": [
+              0.5
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "action": "editor.setLayerEffects",
+      "args": {
+        "layerId": "{{PR}}",
+        "effects": [
+          {
+            "type": 120,
+            "enabled": true,
+            "params": [
+              0.5
+            ]
+          },
+          {
+            "type": 166,
+            "enabled": true,
+            "params": [
+              1,
+              0,
+              0,
+              0,
+              "{{rim[0]}}",
+              "{{rim[1]}}",
+              "{{rim[2]}}"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "action": "editor.setBlendMode",
+      "args": {
+        "layerId": "{{PR}}",
+        "mode": "add"
+      }
+    },
+    {
+      "action": "editor.setTrackMatte",
+      "args": {
+        "layerId": "{{reveal}}",
+        "mode": "luma",
+        "matteLayerId": "{{PM}}"
+      }
+    },
+    {
+      "action": "editor.setKeyframes",
+      "args": {
+        "layerId": "{{PM}}",
+        "propertyPath": "transform.position",
+        "keyframes": [
+          {
+            "frame": "{{oS}}",
+            "value": [
+              "{{p0[0]}}",
+              "{{p0[1]}}"
+            ],
+            "ease": "{{ease}}"
+          },
+          {
+            "frame": "{{oE}}",
+            "value": [
+              "{{PXc + (p0[0] - PXc) * scale}}",
+              "{{PYc + (p0[1] - PYc) * scale}}"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "action": "editor.setKeyframes",
+      "args": {
+        "layerId": "{{PM}}",
+        "propertyPath": "transform.scale",
+        "keyframes": [
+          {
+            "frame": "{{oS}}",
+            "value": [
+              "{{s0[0]}}",
+              "{{s0[1]}}"
+            ],
+            "ease": "{{ease}}"
+          },
+          {
+            "frame": "{{oE}}",
+            "value": [
+              "{{s0[0] * scale}}",
+              "{{s0[1] * scale}}"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "action": "editor.setKeyframes",
+      "args": {
+        "layerId": "{{PR}}",
+        "propertyPath": "transform.position",
+        "keyframes": [
+          {
+            "frame": "{{start}}",
+            "value": [
+              "{{PXc + (p0[0] - PXc) * k}}",
+              "{{PYc + (p0[1] - PYc) * k}}"
+            ],
+            "ease": "hold"
+          },
+          {
+            "frame": "{{oS}}",
+            "value": [
+              "{{PXc + (p0[0] - PXc) * k}}",
+              "{{PYc + (p0[1] - PYc) * k}}"
+            ],
+            "ease": "{{ease}}"
+          },
+          {
+            "frame": "{{oE}}",
+            "value": [
+              "{{PXc + (p0[0] - PXc) * k * scale}}",
+              "{{PYc + (p0[1] - PYc) * k * scale}}"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "action": "editor.setKeyframes",
+      "args": {
+        "layerId": "{{PR}}",
+        "propertyPath": "transform.scale",
+        "keyframes": [
+          {
+            "frame": "{{start}}",
+            "value": [
+              "{{s0[0] * k}}",
+              "{{s0[1] * k}}"
+            ],
+            "ease": "hold"
+          },
+          {
+            "frame": "{{oS}}",
+            "value": [
+              "{{s0[0] * k}}",
+              "{{s0[1] * k}}"
+            ],
+            "ease": "{{ease}}"
+          },
+          {
+            "frame": "{{oE}}",
+            "value": [
+              "{{s0[0] * k * scale}}",
+              "{{s0[1] * k * scale}}"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "action": "editor.setKeyframes",
+      "args": {
+        "layerId": "{{PR}}",
+        "propertyPath": "transform.opacity",
+        "keyframes": [
+          {
+            "frame": "{{start}}",
+            "value": 0,
+            "ease": "expoOut"
+          },
+          {
+            "frame": "{{t(6)}}",
+            "value": 0.7,
+            "ease": "ease-in-out"
+          },
+          {
+            "frame": "{{oS + round((oE - oS) * 0.45)}}",
+            "value": 0.45,
+            "ease": "ease-in"
+          },
+          {
+            "frame": "{{oS + round((oE - oS) * 0.85)}}",
+            "value": 0
+          }
+        ]
+      }
+    },
+    {
+      "action": "editor.setKeyframes",
+      "args": {
+        "layerId": "{{reveal}}",
+        "propertyPath": "transform.opacity",
+        "merge": true,
+        "keyframes": [
+          {
+            "frame": "{{start}}",
+            "value": 0,
+            "ease": "quintOut"
+          },
+          {
+            "frame": "{{t(10)}}",
+            "value": 1
+          }
+        ]
+      }
+    },
+    {
+      "when": "pushBlur > 0",
+      "id": "pb",
+      "action": "editor.addAdjustmentLayer",
+      "args": {},
+      "layer": true
+    },
+    {
+      "let": {
+        "PB": "@pb.activeLayerId"
+      }
+    },
+    {
+      "when": "pushBlur > 0",
+      "action": "editor.renameLayer",
+      "args": {
+        "id": "{{PB}}",
+        "name": "Portal push blur"
+      }
+    },
+    {
+      "when": "pushBlur > 0",
+      "action": "agent.setClipTiming",
+      "args": {
+        "layerId": "{{PB}}",
+        "timing": {
+          "startFrame": "{{oS}}",
+          "endFrame": "{{end}}"
+        }
+      }
+    },
+    {
+      "when": "pushBlur > 0",
+      "action": "editor.updateLayerProperty",
+      "args": {
+        "layerId": "{{PB}}",
+        "path": "blur",
+        "value": {
+          "enabled": true,
+          "type": "radial",
+          "radius": 0,
+          "angle": 0,
+          "centerX": "{{cx}}",
+          "centerY": "{{cy}}",
+          "strength": 0,
+          "passes": 2
+        }
+      }
+    },
+    {
+      "when": "pushBlur > 0",
+      "action": "editor.setKeyframes",
+      "args": {
+        "layerId": "{{PB}}",
+        "propertyPath": "blur.strength",
+        "keyframes": [
+          {
+            "frame": "{{oS}}",
+            "value": 0,
+            "ease": "expoIn"
+          },
+          {
+            "frame": "{{oE}}",
+            "value": "{{pushBlur}}",
+            "ease": "expoOut"
+          },
+          {
+            "frame": "{{max(end, oE + 1)}}",
+            "value": 0
+          }
+        ]
+      }
+    }
+  ],
+  "returns": {
+    "matteLayerId": "{{PM}}",
+    "rimLayerId": "{{PR}}",
+    "matteAssetId": "{{MA}}",
+    "openFrame": "{{oE}}",
+    "endFrame": "{{end}}"
+  },
+  "example": {
+    "params": {
+      "layerId": "CLIP",
+      "reveal": "SCENE",
+      "matteAssetId": "MATTE"
+    },
+    "startFrame": 170
+  }
+}

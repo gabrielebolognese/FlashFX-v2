@@ -1,0 +1,48 @@
+{
+  "id": "film-finish",
+  "name": "Film finish (navy / amber grade, then grain, halation and chromatic aberration over everything)",
+  "category": "look",
+  "description": "One finish that makes footage, CG and type read as the same film. Two adjustment layers over the whole comp: a GRADE (a luminance-preserving split tone through a shadow and a highlight colour, an S-curve and a vignette) and above it a FILM layer (an orange halation on the highlights, a slight chromatic aberration and colour film grain). Put type between them so it stays clean off-white but still gets the grain: create the type, run agent.bringToFront on it, then agent.bringToFront on returns.film. Key the film layer's chromatic aberration (effect.242.0) for a brief split on a hit, and the grade's filters.exposure for an exposure punch. Defaults are the Impact video's navy #14171F / amber #FFB800 look.",
+  "source": [
+    "Impact track video (Dec 2026): the same grain, halation and slight chromatic aberration on footage and CG; navy base, amber for the energy",
+    "r06 dark AI product promo: a dark, low-key grade with warm highlights carrying the light"
+  ],
+  "taste": ["TASTE.md 1 Palette", "TASTE.md 10 Transitions"],
+  "params": {
+    "shadow": { "type": "color", "default": "#14171F", "description": "Shadow colour of the split tone (the base)." },
+    "highlight": { "type": "color", "default": "#FF9E33", "description": "Highlight colour of the split tone (the energy)." },
+    "tone": { "type": "number", "default": 0.2, "min": 0, "max": 1, "description": "Split tone amount (0.15 to 0.3 keeps skin and blue denim believable)." },
+    "contrast": { "type": "number", "default": 0.24, "min": 0, "max": 1, "description": "S-curve strength." },
+    "vignette": { "type": "number", "default": 0.5, "min": 0, "max": 1, "description": "Vignette amount (under the type)." },
+    "halation": { "type": "number", "default": 0.7, "min": 0, "max": 3, "description": "Orange halation on the highlights." },
+    "aberration": { "type": "number", "default": 1.4, "min": 0, "max": 20, "description": "Chromatic aberration (about 1 px at the frame edge per unit)." },
+    "grain": { "type": "number", "default": 0.055, "min": 0, "max": 0.5, "description": "Film grain amount." },
+    "grainSize": { "type": "number", "default": 1.6, "min": 0, "max": 6, "description": "Grain size in px (0 = the original fine grain)." },
+    "name": { "type": "string", "default": "Film finish", "description": "Layer name prefix." }
+  },
+  "length30": "max(30, (DUR - start) * 30 / fps)",
+  "checkFrames30": ["0", "15"],
+  "lets": {},
+  "steps": [
+    { "id": "g", "action": "editor.addAdjustmentLayer", "args": {}, "layer": true },
+    { "let": { "G": "@g.activeLayerId" } },
+    { "action": "editor.renameLayer", "args": { "id": "{{G}}", "name": "{{name}}: grade" } },
+    { "action": "agent.setClipTiming", "args": { "layerId": "{{G}}", "timing": { "startFrame": "{{start}}", "endFrame": "{{end}}" } } },
+    { "action": "editor.setLayerEffects", "args": { "layerId": "{{G}}", "effects": [
+      { "type": 166, "enabled": true, "params": ["{{tone}}", "{{shadow[0]}}", "{{shadow[1]}}", "{{shadow[2]}}", "{{highlight[0]}}", "{{highlight[1]}}", "{{highlight[2]}}"] },
+      { "type": 114, "enabled": true, "params": ["{{contrast}}"] },
+      { "type": 164, "enabled": true, "params": ["{{vignette}}", 1.05, 0.65] }
+    ] } },
+    { "id": "fl", "action": "editor.addAdjustmentLayer", "args": {}, "layer": true },
+    { "let": { "FL": "@fl.activeLayerId" } },
+    { "action": "editor.renameLayer", "args": { "id": "{{FL}}", "name": "{{name}}: grain, halation, CA" } },
+    { "action": "agent.setClipTiming", "args": { "layerId": "{{FL}}", "timing": { "startFrame": "{{start}}", "endFrame": "{{end}}" } } },
+    { "action": "editor.setLayerEffects", "args": { "layerId": "{{FL}}", "effects": [
+      { "type": 317, "enabled": true, "params": ["{{halation}}", 0.74, 22, 1, 0.38, 0.05] },
+      { "type": 242, "enabled": true, "params": ["{{aberration}}"] },
+      { "type": 155, "enabled": true, "params": ["{{grain}}", "{{grainSize}}", 0.15] }
+    ] } }
+  ],
+  "returns": { "grade": "{{G}}", "film": "{{FL}}", "aberrationKeyPath": "effect.242.0", "endFrame": "{{end}}" },
+  "example": { "params": {}, "startFrame": 0 }
+}

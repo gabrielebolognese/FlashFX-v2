@@ -1,0 +1,60 @@
+{
+  "id": "line-reveal",
+  "name": "Line reveal (an amber line draws across, the shot opens out of it)",
+  "category": "transition",
+  "description": "An opening for a shot: a thin amber-to-orange line (Add, with an orange glow) draws left to right across the frame at height `y` (put it on the axis that matters: a barrel, a horizon, a desk edge), then the existing layer opens vertically out of that line through a feathered rectangle mask while its exposure comes up from dark, and the line thins and fades once the picture is open. Works on video, image and 3D scene layers (exposure is skipped on other layers with expose: false). Start it on near-black; the layer should begin at the recipe start or earlier.",
+  "source": [
+    "Impact track video (Dec 2026): near-black, an amber line draws left to right along the barrel axis and the footage emerges from it",
+    "r04 iOS search-bar piece: bar slide-in on easeOutExpo `[0, 0.731, 0.205, 0.969]`; underline draws on expo-out (TASTE.md 2)"
+  ],
+  "taste": ["TASTE.md 2 Easing (expoOut)", "TASTE.md 10 Transitions"],
+  "params": {
+    "layerId": { "type": "layerId", "description": "The shot that opens out of the line (video, image or 3D scene)." },
+    "y": { "type": "number", "default": 0.376, "min": 0, "max": 1, "description": "Line height as a fraction of the comp height." },
+    "color": { "type": "string", "default": "#FFB800", "description": "Line colour at the left end (hex)." },
+    "color2": { "type": "string", "default": "#FF6200", "description": "Line colour at the right end (hex)." },
+    "thickness": { "type": "number", "default": 6, "min": 1, "max": 40, "description": "Line thickness in px at 1080 wide." },
+    "draw": { "type": "number", "default": 24, "min": 4, "description": "Frames at 30 fps the line takes to cross the frame." },
+    "openDelay": { "type": "number", "default": 14, "min": 0, "description": "Frames at 30 fps from the line start to the picture starting to open." },
+    "open": { "type": "number", "default": 26, "min": 4, "description": "Frames at 30 fps the picture takes to open fully." },
+    "feather": { "type": "number", "default": 60, "min": 0, "description": "Mask feather in px (soft top / bottom edges while it opens)." },
+    "expose": { "type": "boolean", "default": true, "description": "Bring the layer's exposure up from -2.2 stops while it opens (video / image / scene layers)." },
+    "name": { "type": "string", "default": "Line", "description": "Line layer name." }
+  },
+  "length30": "max(draw, openDelay + open) + 10",
+  "checkFrames30": ["draw * 0.5", "openDelay + open * 0.5", "openDelay + open"],
+  "lets": {
+    "LY": "H * y",
+    "TH": "thickness * W / 1080",
+    "dEnd": "t(draw)",
+    "oStart": "t(openDelay)",
+    "oEnd": "t(openDelay + open)"
+  },
+  "steps": [
+    { "id": "line", "action": "editor.addShapeLayer", "args": { "opts": { "type": "rectangle", "x": "{{0 - PX}}", "y": "{{LY - PY}}", "width": 0, "height": "{{TH}}", "radius": "{{TH / 2}}", "fill": "{{rgba(color)}}", "name": "{{name}}" } }, "layer": true, "root": true },
+    { "let": { "L": "@line.result" } },
+    { "action": "agent.setClipTiming", "args": { "layerId": "{{L}}", "timing": { "startFrame": "{{start}}", "endFrame": "{{end}}" } } },
+    { "action": "editor.updateLayerProperty", "args": { "layerId": "{{L}}", "path": "materialConfig", "value": { "enabled": true, "layers": [{ "id": "g", "type": "linear", "angle": 90, "blendMode": "normal", "opacity": 100, "colorStops": [
+      { "id": "a", "color": "{{color}}", "opacity": 100, "position": 0 }, { "id": "b", "color": "{{color2}}", "opacity": 100, "position": 100 }] }] } } },
+    { "action": "editor.setKeyframes", "args": { "layerId": "{{L}}", "propertyPath": "shape.width", "keyframes": [{ "frame": "{{start}}", "value": 0, "ease": "expoOut" }, { "frame": "{{dEnd}}", "value": "{{W}}" }] } },
+    { "action": "editor.setKeyframes", "args": { "layerId": "{{L}}", "propertyPath": "transform.position", "keyframes": [{ "frame": "{{start}}", "value": ["{{0 - PX}}", "{{LY - PY}}"], "ease": "expoOut" }, { "frame": "{{dEnd}}", "value": ["{{W / 2 - PX}}", "{{LY - PY}}"] }] } },
+    { "action": "editor.setKeyframes", "args": { "layerId": "{{L}}", "propertyPath": "shape.height", "keyframes": [{ "frame": "{{oStart}}", "value": "{{TH}}", "ease": "expoOut" }, { "frame": "{{oEnd}}", "value": "{{max(1, TH / 2)}}" }] } },
+    { "action": "editor.setKeyframes", "args": { "layerId": "{{L}}", "propertyPath": "transform.opacity", "keyframes": [{ "frame": "{{start}}", "value": 1, "ease": "hold" }, { "frame": "{{max(oEnd - f(10), dEnd + 1)}}", "value": 1, "ease": "expoOut" }, { "frame": "{{max(end, dEnd + 2)}}", "value": 0 }] } },
+    { "action": "editor.setBlendMode", "args": { "layerId": "{{L}}", "mode": "add" } },
+    { "action": "editor.enableLayerEffect", "args": { "layerId": "{{L}}", "kind": "glow" } },
+    { "action": "editor.updateLayerProperty", "args": { "layerId": "{{L}}", "path": "glow.color", "value": "{{rgba(color2)}}" } },
+    { "action": "editor.updateLayerProperty", "args": { "layerId": "{{L}}", "path": "glow.radius", "value": 30 } },
+    { "action": "editor.updateLayerProperty", "args": { "layerId": "{{L}}", "path": "glow.intensity", "value": 1.5 } },
+
+    { "action": "editor.addMask", "args": { "layerId": "{{layerId}}", "type": "rectangle" } },
+    { "id": "shot", "tool": "get_layer", "args": { "layerId": "{{layerId}}" } },
+    { "let": { "M": "@shot.result.masks[-1].id" } },
+    { "action": "editor.updateMaskProperty", "args": { "layerId": "{{layerId}}", "maskId": "{{M}}", "path": "position.defaultValue", "value": ["{{W / 2}}", "{{LY}}"] } },
+    { "action": "editor.updateMaskProperty", "args": { "layerId": "{{layerId}}", "maskId": "{{M}}", "path": "feather.defaultValue", "value": "{{feather}}" } },
+    { "action": "editor.addMaskKeyframe", "args": { "layerId": "{{layerId}}", "maskId": "{{M}}", "propertyPath": "size", "frame": "{{oStart}}", "value": ["{{W + 260}}", 0] } },
+    { "action": "editor.addMaskKeyframe", "args": { "layerId": "{{layerId}}", "maskId": "{{M}}", "propertyPath": "size", "frame": "{{oEnd}}", "value": ["{{W + 260}}", "{{H * 2.3}}"] } },
+    { "when": "expose", "action": "editor.setKeyframes", "args": { "layerId": "{{layerId}}", "propertyPath": "filters.exposure", "keyframes": [{ "frame": "{{oStart}}", "value": -2.2, "ease": "quintOut" }, { "frame": "{{oEnd + f(6)}}", "value": 0 }] } }
+  ],
+  "returns": { "lineLayerId": "{{L}}", "maskId": "{{M}}", "openFrame": "{{oEnd}}", "endFrame": "{{end}}" },
+  "example": { "params": { "layerId": "LAYER", "y": 0.38 }, "startFrame": 10 }
+}
